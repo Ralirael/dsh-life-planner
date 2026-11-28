@@ -91,7 +91,8 @@ function StudyPlanTab(props) {
   };
   const openTask = (task) => {
     setEditingTask(task);
-    setTaskForm({ title: task.title, workspacePath: task.workspacePath, template: normalizeTemplate(task.template), grading: task.grading || 'neutral', subjectId: task.subjectId || '' });
+    setTaskForm({ title: task.title, workspacePath: task.workspacePath, template: normalizeTemplate(task.template),
+      grading: task.grading || 'neutral', subjectId: task.subjectId || '', dailyNew: task.dailyNew ?? 5, dailyReview: task.dailyReview ?? 10 });
     setTaskShelf((task.materials || []).map((one) => one.id));
   };
   const saveTask = () => {
@@ -103,6 +104,7 @@ function StudyPlanTab(props) {
         workspacePath: taskForm.workspacePath.trim(),
         template: taskForm.template,
         grading: taskForm.grading,
+        ...(editingTask.externalWorkspaceId ? { dailyNew: Number(taskForm.dailyNew), dailyReview: Number(taskForm.dailyReview) } : {}),
         ...(taskForm.subjectId !== (editingTask.subjectId || '') ? { subjectId: taskForm.subjectId || null } : {}),
       },
     })
@@ -223,6 +225,7 @@ function StudyPlanTab(props) {
           schedule || (t('studyNewLabel') + ' ' + (task.answeredNew || 0) + '/' + (task.targetNew || 0) +
             ' · ' + t('studyReviewLabel') + ' ' + (task.answeredReview || 0) + '/' + (task.targetReview || 0)),
           task.missing ? h('span', { className: 'lp-badge' }, t('studyTaskMissing')) : null)),
+      task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' }, t('studyExternalLabel')) : null,
       h('span', { className: 'lp-actions lp-study-actions' },
         state === 'done' ? null : h('button', {
           className: 'lp-mini', type: 'button', title: t(state === 'todo' ? 'studySetStart' : 'studySchedule'),
@@ -372,13 +375,15 @@ function StudyPlanTab(props) {
         value: taskForm.title,
         onChange: (event) => setTaskForm({ ...taskForm, title: event.target.value }),
       }),
-      dialogField(t('studyTaskPath'), {
+      dialogField(t(editingTask.externalWorkspaceId ? 'studyTabExternal' : 'studyTaskPath'), {
         value: taskForm.workspacePath,
+        readOnly: Boolean(editingTask.externalWorkspaceId),
         onChange: (event) => setTaskForm({ ...taskForm, workspacePath: event.target.value }),
       }),
       h('div', { className: 'lp-dialog-grid' },
         dialogSelect(t('studyTaskTemplate'), {
           value: taskForm.template,
+          disabled: Boolean(editingTask.externalWorkspaceId),
           onChange: (value) => setTaskForm({ ...taskForm, template: value }),
           options: TEMPLATE_OPTIONS,
         }),
@@ -388,6 +393,16 @@ function StudyPlanTab(props) {
           options: ['strict', 'neutral', 'lenient'].map((value) => ({ value, label: t('studyGrading_' + value) })),
         }),
       ),
+      editingTask.externalWorkspaceId ? h('div', { className: 'lp-dialog-grid' },
+        dialogField(t('studyExternalNewTarget'), {
+          type: 'number', min: 0, max: 200, value: taskForm.dailyNew,
+          onChange: (event) => setTaskForm({ ...taskForm, dailyNew: event.target.value }),
+        }),
+        dialogField(t('studyExternalReviewTarget'), {
+          type: 'number', min: 0, max: 200, value: taskForm.dailyReview,
+          onChange: (event) => setTaskForm({ ...taskForm, dailyReview: event.target.value }),
+        }),
+      ) : null,
       h(DialogDisclosure, { title: t('studyTaskLinks') },
         dialogSelect(t('studySubjects'), {
           value: taskForm.subjectId,

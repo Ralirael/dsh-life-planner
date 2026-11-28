@@ -77,6 +77,7 @@ function StudyPanel(props) {
     { key: 'shelf', label: t('studyTabShelf') },
     { key: 'mistakes', label: t('studyTabMistakes') },
     { key: 'habits', label: t('studyTabHabit') },
+    { key: 'external', label: t('studyTabExternal') },
   ];
   return h(
     'div',
@@ -105,7 +106,11 @@ function StudyPanel(props) {
               key: item.key,
               className: 'lp-tab',
               'data-active': String(tab === item.key),
-              onClick: () => setTab(item.key),
+              onClick: () => {
+                setTab(item.key);
+                if (item.key === 'mistakes') loadMistakes();
+                if (item.key === 'today') loadLearning();
+              },
             },
             item.label,
           ),
@@ -138,6 +143,7 @@ function StudyPanel(props) {
         ? h('div', { className: 'lp-empty' }, t('loading'))
         : h(StudyHabitTab, { t, data: habits })
       : null,
+    tab === 'external' ? h(ExternalStudyTab, { t, onReload: loadLearning }) : null,
     settings ? h(SettingsModal, { t, settings, initialPage: 'appearance',
       onClose: () => setSettings(null), onSaved: () => setSettings(null) }) : null,
   );

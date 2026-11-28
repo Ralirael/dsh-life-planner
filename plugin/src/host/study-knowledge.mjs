@@ -1,0 +1,162 @@
+// Shared SQLite study rules. Also copied into external study workspaces.
+/** Tool result kind for the item pool behind a study task. */
+function bankKind(table) {
+  if (table === 'cards') return 'list'
+  if (table === 'questions') return 'bank'
+  return 'tree'
+}
+
+const STUDY_QUESTION_TABLES = ['questions', 'cards', 'points']
+
+export function studyQuestionTable(tables, eligible = () => true) {
+  return STUDY_QUESTION_TABLES.find((table) => tables.includes(table) && eligible(table))
+}
+
+export function clampMastery(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return 4
+  return Math.min(10, Math.max(0, Math.round(number)))
+}
+
+
+function safeJson(text, fallback) {
+  try { return JSON.parse(text) ?? fallback } catch { return fallback }
+}
+
+export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading }) {
+  const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name)
+  // Question-bank bases ask questions; cards/points remain the item pools.
+  const table = studyQuestionTable(tables)
+  if (!table) throw new Error('knowledge.db needs a questions, cards or points table before questions can be asked')
+  const columns = conn.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name)
+  const hasLearned = columns.includes('learned')
+  const label = table === 'cards' ? 'front' : table === 'questions' ? 'prompt' : 'title'
+  const detail = table === 'cards' ? 'back' : table === 'questions' ? 'answer' : 'detail'
+  const extraName = table === 'cards' ? 'extra' : 'explanation'
+  const extra = columns.includes(extraName) ? extraName : 'NULL'
+  const optionColumn = table === 'questions' && columns.includes('options') ? 'options' : 'NULL'
+  const sourceColumn = columns.includes('source') ? 'source' : 'NULL'
+  const baseColumns = `id, ${label} AS prompt, ${detail} AS answer, ${extra} AS extra, ${optionColumn} AS optionsRaw, proficiency, ${sourceColumn} AS source`
+  const fetch = (where, order, limit, alreadyPicked = []) => {
+    if (limit <= 0) return []
+    const exclude = alreadyPicked.map(() => '?').join(',')
+    const eligible = exclude ? where + ' AND id NOT IN (' + exclude + ')' : where
+    return conn
+      .prepare(`SELECT ${baseColumns} FROM ${table} WHERE ${eligible} ORDER BY ${order} LIMIT ?`)
+      .all(...alreadyPicked.map((row) => row.id), limit)
+  }
+  const newRows = hasLearned
+    ? fetch('proficiency < 10 AND learned = 0', 'RANDOM()', wantNew)
+    : []
+  // Questions are ordered by the weakest knowledge point they cover.
+  const reviewOrder =
+    table === 'questions' && tables.includes('question_points') && tables.includes('points')
+      ? "COALESCE((SELECT MIN(p.proficiency) FROM question_points qp JOIN points p ON p.id = qp.point_id WHERE qp.question_id = questions.id), proficiency) ASC, RANDOM()"
+      : 'proficiency ASC, RANDOM()'
+  const reviewRows = hasLearned
+    ? fetch('proficiency < 10 AND learned = 1', reviewOrder, wantReview)
+    : // Legacy knowledge base: one pool, weakest first.
+      fetch('proficiency < 10', reviewOrder, take)
+  // Fill a shortfall from the other pool so a round is never short.
+  const room = Math.max(0, take - newRows.length - reviewRows.length)
+  if (room > 0 && hasLearned) {
+    reviewRows.push(...fetch('proficiency < 10 AND learned = 1', reviewOrder, room, reviewRows))
+  }
+  const roomNew = Math.max(0, take - newRows.length - reviewRows.length)
+  if (roomNew > 0 && hasLearned) {
+    newRows.push(...fetch('proficiency < 10 AND learned = 0', 'RANDOM()', roomNew, newRows))
+  }
+  const rows = [...newRows, ...reviewRows].slice(0, take)
+  const newIds = new Set(newRows.map((row) => row.id))
+  const count = (where) => conn.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).get().n
+  const poolNew = hasLearned ? count('proficiency < 10 AND learned = 0') : 0
+  const poolReview = count(`proficiency < 10${hasLearned ? ' AND learned = 1' : ''}`)
+  const pickOptions = conn.prepare(
+    `SELECT DISTINCT ${detail} AS answer FROM ${table} WHERE id<>? AND ${detail}<>? ORDER BY RANDOM() LIMIT 3`,
+  )
+  const sources = tables.includes('item_provenance') ?
+    conn.prepare('SELECT detail FROM item_provenance WHERE kind=? AND item_id=? ORDER BY shelf_id, locator') : null
+  return {
+    kind: bankKind(table),
+    grading,
+    poolNew,
+    poolReview,
+    questions: rows.map((row) => ({
+      itemId: row.id,
+      prompt: row.prompt,
+      answer: row.answer || '',
+      extra: row.extra || '',
+      source: row.source || '',
+      sources: (sources?.all(table, String(row.id)) || []).map((entry) => safeJson(entry.detail, null)).filter(Boolean),
+      isNew: newIds.has(row.id),
+      options:
+        table === 'cards'
+          ? [row.answer, ...pickOptions.all(row.id, row.answer).map((entry) => entry.answer)]
+          : table === 'questions'
+            ? (Array.isArray(safeJson(row.optionsRaw, [])) ? safeJson(row.optionsRaw, []) : [])
+            : [],
+    })),
+  }
+}
+
+export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Date()) {
+  if (!['correct', 'incorrect', 'partial'].includes(verdict)) throw new Error('invalid answer verdict')
+  const neutral = verdict === 'partial' && grading === 'neutral'
+  const correct = verdict === 'correct' || (verdict === 'partial' && grading === 'lenient')
+  const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name)
+  const table = studyQuestionTable(tables)
+  if (!table) throw new Error('知识库里没有 questions、cards 或 points 表')
+  const columns = conn.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name)
+  const hasLearned = columns.includes('learned')
+  const label = table === 'cards' ? 'front' : table === 'questions' ? 'prompt' : 'title'
+  const row = conn
+    .prepare(
+      `SELECT id, ${label} AS label, proficiency, updated_at${hasLearned ? ', learned' : ''} FROM ${table} WHERE id=?`,
+    )
+    .get(itemId)
+  if (!row) throw new Error(`item not found: ${itemId}`)
+  const previous = clampMastery(row.proficiency)
+  const isNew = hasLearned ? Number(row.learned) === 0 : false
+  // The zero-lock lasts three days from the last time the item was answered.
+  const lockedUntil = row.updated_at ? new Date(new Date(row.updated_at).getTime() + 3 * 86400000) : null
+  const locked = previous === 0 && lockedUntil && lockedUntil.getTime() > at.getTime()
+  let next = previous
+  if (!neutral) next = correct ? (locked ? 0 : Math.min(10, previous + 1)) : Math.max(0, previous - 1)
+  if (neutral || (correct && locked)) {
+    // Neutral and locked answers keep the previous mastery timestamp.
+    if (hasLearned) conn.prepare(`UPDATE ${table} SET learned=1 WHERE id=?`).run(itemId)
+  } else {
+    const stamp = at.toISOString()
+    if (hasLearned) {
+      conn.prepare(`UPDATE ${table} SET proficiency=?, updated_at=?, learned=1 WHERE id=?`).run(next, stamp, itemId)
+    } else {
+      conn.prepare(`UPDATE ${table} SET proficiency=?, updated_at=? WHERE id=?`).run(next, stamp, itemId)
+    }
+  }
+  // A question additionally moves the knowledge points it covers, so the
+  // outline reflects what the answers showed.
+  if (table === 'questions' && !neutral && tables.includes('question_points') && tables.includes('points')) {
+    const links = conn.prepare('SELECT point_id FROM question_points WHERE question_id=?').all(itemId)
+    if (links.length > 0) {
+      const pointColumns = conn.prepare('PRAGMA table_info(points)').all().map((entry) => entry.name)
+      const pointLearned = pointColumns.includes('learned')
+      const readPoint = conn.prepare('SELECT proficiency FROM points WHERE id=?')
+      const stamp = at.toISOString()
+      for (const link of links) {
+        const point = readPoint.get(link.point_id)
+        if (!point) continue
+        const previousPoint = clampMastery(point.proficiency)
+        const nextPoint = correct ? Math.min(10, previousPoint + 1) : Math.max(0, previousPoint - 1)
+        if (pointLearned) conn.prepare('UPDATE points SET proficiency=?, learned=1, updated_at=? WHERE id=?').run(nextPoint, stamp, link.point_id)
+        else conn.prepare('UPDATE points SET proficiency=?, updated_at=? WHERE id=?').run(nextPoint, stamp, link.point_id)
+      }
+    }
+  }
+  const newPool = hasLearned
+    ? conn.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE proficiency < 10 AND learned = 0`).get().n
+    : 0
+  const reviewPool = conn
+    .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE proficiency < 10${hasLearned ? ' AND learned = 1' : ''}`)
+    .get().n
+  return { itemId, label: row.label, correct: neutral ? null : correct, verdict, grading, isNew, locked: Boolean(locked), mastered: next >= 10, poolNew: newPool, poolReview: reviewPool }
+}

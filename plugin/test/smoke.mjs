@@ -1532,6 +1532,142 @@ try {
   globalThis.fetch = realFetch
 }
 
+const workspaceRoot = join(home, '外部学习')
+const oldWorkspaceRoot = join(home, '原学习目录')
+await mkdir(workspaceRoot)
+await mkdir(join(oldWorkspaceRoot, 'learning', 'materials'), { recursive: true })
+const { readFile: readExternalFile, writeFile: writeExternalFile, rename: renameExternalFolder } = await import('node:fs/promises')
+const { spawnSync: runExternalNode } = await import('node:child_process')
+const { studyDayInZone } = await import('../src/host/study-workspace-protocol.mjs')
+const originalRules = '# Existing project rules\r\n\r\nPreserve this text.\r\n'
+await writeExternalFile(join(workspaceRoot, 'AGENTS.md'), originalRules)
+await writeExternalFile(join(workspaceRoot, 'AGENTS.override.md'), '# Existing Codex override\n')
+await writeExternalFile(join(oldWorkspaceRoot, 'learning', 'materials', 'fixture.txt'), 'Isolated study fixture')
+const oldTask = (await post('studytask.register', {
+  title: '迁移模拟任务', workspacePath: oldWorkspaceRoot, template: 'bank', dailyNew: 1, dailyReview: 0,
+})).json.data
+const oldKnowledgePath = join(oldWorkspaceRoot, 'learning', 'knowledge.db')
+const originalBank = new DatabaseSync(oldKnowledgePath)
+originalBank.exec("CREATE TABLE questions(id TEXT PRIMARY KEY,prompt TEXT,answer TEXT,options TEXT,explanation TEXT,proficiency INTEGER,learned INTEGER,updated_at TEXT); INSERT INTO questions VALUES ('retained','已学旧题','旧答案','[]','',7,1,NULL), ('new-question','未学旧题','旧答案','[]','',4,0,NULL);")
+originalBank.close()
+await call('study_answer', { taskId: oldTask.id, itemId: 'retained', verdict: 'correct' })
+const installForm = { path: workspaceRoot, taskId: oldTask.id }
+let externalPreview = (await post('external-study.preview', installForm)).json.data
+assert(externalPreview.needsApproval && externalPreview.transfer && externalPreview.preview.includes('DSH 学习模式') &&
+  externalPreview.preview.includes('AGENTS.override.md'), 'taking over an old task previews the existing rules and the learning file transfer')
+const noApproval = await post('external-study.attach', { ...installForm, revision: externalPreview.revision })
+assert(noApproval.status === 400 && await readExternalFile(join(workspaceRoot, 'AGENTS.md'), 'utf8') === originalRules, 'unconfirmed import leaves both the directory and the project instructions as they were')
+const changedRules = originalRules + '\r\nA later edit.\r\n'
+await writeExternalFile(join(workspaceRoot, 'AGENTS.md'), changedRules)
+const staleApproval = await post('external-study.attach', { ...installForm, append: true, revision: externalPreview.revision })
+assert(staleApproval.status === 400 && !existsSync(join(workspaceRoot, 'learning')), 'a stale preview cannot overwrite rules or copy files')
+externalPreview = (await post('external-study.preview', installForm)).json.data
+const attachResponse = await post('external-study.attach', { ...installForm, append: true, revision: externalPreview.revision })
+assert(attachResponse.status === 200, 'an approved takeover installs the agent tools (' + (attachResponse.json.error || '') + ')')
+const registeredExternal = attachResponse.json.data
+const mergedRules = await readExternalFile(join(workspaceRoot, 'AGENTS.md'), 'utf8')
+assert(registeredExternal.taskId === oldTask.id && mergedRules.startsWith(changedRules) &&
+  mergedRules.includes('study.mjs answer'), 'takeover keeps the exact task ID and original AGENTS.md content')
+assert((await readExternalFile(join(workspaceRoot, 'AGENTS.override.md'), 'utf8')).startsWith('# Existing Codex override\n\n'),
+  'an existing Codex override is preserved and points to the learning instructions')
+const paired = await post('external-study.attach', { ...installForm, append: true, revision: externalPreview.revision })
+assert(paired.json.data.id === registeredExternal.id, 'retrying a completed import preserves the same association')
+assert(await readExternalFile(join(workspaceRoot, 'learning', 'materials', 'fixture.txt'), 'utf8') === 'Isolated study fixture' &&
+  existsSync(oldKnowledgePath), 'takeover copies learning files while preserving the old directory')
+const verifyBank = new DatabaseSync(join(workspaceRoot, 'learning', 'knowledge.db'), { readOnly: true })
+assert(verifyBank.prepare("SELECT proficiency FROM questions WHERE id='retained'").get().proficiency === 8, 'the transferred question retains its mastery')
+verifyBank.close()
+let otherProviderRejected = false
+try { await call('study_next_questions', { taskId: oldTask.id }) }
+catch (error) { otherProviderRejected = /外部工作区/.test(error.message) }
+assert(otherProviderRejected, 'the old DSH workflow cannot compete with the external owner')
+
+function externalTool(root, args, input) {
+  const result = runExternalNode(process.execPath, [join(root, '.dsh-study', 'study.mjs'), ...args], {
+    cwd: root, input: input === undefined ? undefined : JSON.stringify(input), encoding: 'utf8', windowsHide: true,
+  })
+  assert(result.status === 0, 'external tool ' + args[0] + ' (' + (result.stderr || result.error?.message || '').trim() + ')')
+  return JSON.parse(result.stdout)
+}
+externalTool(workspaceRoot, ['claim', 'Codex'])
+const sources = [{ title: '合成课本', url: 'https://example.com/source', pdfPage: 18, bookPage: '12' }]
+externalTool(workspaceRoot, ['add', '-'], [
+  { kind: 'question', id: 'new-question', prompt: '完整合成题干\n请选出符合条件的一项。', answer: '甲', options: ['甲', '乙'], sources },
+])
+const openedRound = externalTool(workspaceRoot, ['next', '1'])
+assert(openedRound.questions[0].itemId === 'new-question', 'the inherited daily goals prioritize the new question')
+externalTool(workspaceRoot, ['claim', 'Antigravity'])
+const resumedRound = externalTool(workspaceRoot, ['next', '1'])
+assert(resumedRound.resumed && resumedRound.roundId === openedRound.roundId, 'a second Agent resumes the outstanding round from the same directory')
+const selection = [{ itemId: 'new-question', verdict: 'partial', reason: '混淆两个条件', memoryTip: '先回忆第一条，再区分第二条' }]
+assert(externalTool(workspaceRoot, ['answer', openedRound.roundId, '-'], selection).recorded === 1 &&
+  externalTool(workspaceRoot, ['answer', openedRound.roundId, '-'], selection).recorded === 0, 'saving the same round again does not regrade an answer')
+const beforeExternalSync = (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id)
+assert(beforeExternalSync.answeredReview === 1 && beforeExternalSync.answeredNew === 0, 'the external helper can record with no host connection')
+await post('external-study.sync', {})
+await post('external-study.sync', {})
+const externalIndex = (await get('external-studies')).json.data.find((row) => row.id === registeredExternal.id)
+const externalTask = (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id)
+assert(externalIndex.agent === 'Antigravity' && externalTask.externalWorkspaceId === registeredExternal.id &&
+  externalTask.answeredNew === 1 && externalTask.answeredReview === 1, 'only one copy of external progress is added to the existing task; current Agent follows handoff')
+const externalMirror = (await get('snapshot')).json.data.items.find((item) => item.id === oldTask.itemId)
+assert(externalTask.doneToday && externalMirror.derived.boardColumn === 'done', 'external progress completes the same work tree and board task')
+const externalMistakes = (await get('mistakes')).json.data.filter((item) => item.taskId === oldTask.id)
+assert(externalMistakes.length === 1 && externalMistakes[0].question.includes('完整合成题干\n') &&
+  externalMistakes[0].memoryTip === selection[0].memoryTip && externalMistakes[0].sources[0].pdfPage === 18 &&
+  externalMistakes[0].sources[0].bookPage === '12', 'external mistakes have a single complete question, recall cue and verified source')
+assert(studyDayInZone(new Date('2026-11-28T19:59:59Z'), 'Asia/Shanghai') === '2026-11-28' &&
+  studyDayInZone(new Date('2026-11-28T20:00:00Z'), 'Asia/Shanghai') === '2026-11-29', 'the external helper uses the DSH study day in the configured time zone')
+const historyAt = new Date()
+historyAt.setDate(historyAt.getDate() - 2)
+historyAt.setHours(3, 59, 59, 0)
+const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const studyHistoryDay = studyDayInZone(historyAt, hostZone)
+const externalBankForHistory = new DatabaseSync(join(workspaceRoot, 'learning', 'knowledge.db'))
+externalBankForHistory.prepare('INSERT INTO lp_external_journal(workspace_id,at,kind,payload) VALUES (?,?,?,?)')
+  .run(registeredExternal.id, historyAt.toISOString(), 'answer', JSON.stringify({ answers: [
+    { itemId: 'retained', isNew: false, correct: true, poolNewEmpty: true, poolReviewEmpty: true },
+  ] }))
+externalBankForHistory.close()
+await post('external-study.sync', {})
+const externalHistory = await call('study_progress', { taskId: oldTask.id, days: 7 })
+assert(externalHistory.history.some((row) => row.day === studyHistoryDay && row.answeredReview === 1 && row.done) &&
+  (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id).lastDoneDay === externalTask.lastDoneDay,
+  'a queued answer from before 04:00 lands on the previous study day without changing a later completion')
+
+const workspaceMoved = join(home, '外部学习已搬移')
+await renameExternalFolder(workspaceRoot, workspaceMoved)
+assert((await get('external-studies')).json.data.find((row) => row.id === registeredExternal.id).missing, 'a moved external folder is shown as unavailable')
+const relocated = await post('external-study.relocate', { id: registeredExternal.id, path: workspaceMoved })
+assert(relocated.status === 200 && (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id).id === oldTask.id,
+  'the same workspace ID relocates without a second task')
+await post('external-study.detach', { id: registeredExternal.id })
+const missingExternalLink = (await get('external-studies')).json.data
+const detachedTask = (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id)
+assert(!missingExternalLink.some((row) => row.id === registeredExternal.id) && !detachedTask.externalWorkspaceId &&
+  detachedTask.answeredNew === 1 && existsSync(join(workspaceMoved, 'learning', 'knowledge.db')),
+  'disconnect keeps learning files, existing task and imported history')
+
+const freshWorkspace = join(home, '新外部学习')
+await mkdir(freshWorkspace)
+const freshPreview = (await post('external-study.preview', { path: freshWorkspace })).json.data
+const freshImport = await post('external-study.attach', { path: freshWorkspace, revision: freshPreview.revision })
+assert(freshImport.status === 200 && existsSync(join(freshWorkspace, 'AGENTS.md')), 'a fresh folder installs the preset without a rules merge confirmation')
+const newCard = externalTool(freshWorkspace, ['add', '-'], [
+  { kind: 'card', prompt: 'A synthetic term', answer: 'A synthetic definition' },
+])
+const freshRound = externalTool(freshWorkspace, ['next', '1'])
+assert(freshRound.questions[0].itemId === newCard.ids[0], 'a new folder can take its first quiz using the automatically installed preset')
+externalTool(freshWorkspace, ['answer', freshRound.roundId, '-'], [{ itemId: newCard.ids[0], verdict: 'correct' }])
+const studyWeek = (await get('study-time')).json.data
+const unplanned = studyWeek.days.find((row) => row.planned === null)
+assert(Boolean(unplanned), 'the synthetic week contains an unplanned day')
+externalTool(freshWorkspace, ['week', '-'], [{ day: unplanned.day, minutes: 38 }])
+await post('external-study.sync', {})
+assert((await get('study-time')).json.data.days.find((row) => row.day === unplanned.day).planned === 38 &&
+  (await get('study-tasks')).json.data.find((row) => row.id === freshImport.json.data.taskId).answeredNew === 1,
+  'a fresh workspace syncs its first learning progress and fills an unplanned day')
+
 console.log('\nsmoke test passed')
 // The host half starts its minute tick; this harness has no teardown, so exit.
 process.exit(0)

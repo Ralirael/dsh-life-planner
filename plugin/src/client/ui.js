@@ -380,6 +380,7 @@ function Dropdown(props) {
       {
         className: 'lp-select lp-dd-btn',
         type: 'button',
+        disabled: Boolean(props.disabled),
         ref: menu.anchorRef,
         // Inline fill: the toolbar control must be visibly translucent even if
         // an outer stylesheet rule is missing or loses the cascade.
@@ -399,7 +400,7 @@ function Dropdown(props) {
       h('span', { className: 'lp-dd-value' }, current ? current.label : props.placeholder || ''),
       h('span', { className: 'lp-dd-caret', 'aria-hidden': true }, '▾'),
     ),
-    menu.open && menu.pos
+    menu.open && menu.pos && !props.disabled
       ? h(
           'div',
           null,

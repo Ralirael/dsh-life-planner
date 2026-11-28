@@ -10,7 +10,8 @@ function TodayStudyProgress({ t, tasks }) {
     ),
     tasks.map((task) =>
       h('div', { key: task.id, className: 'lp-tree-row lp-today-study-task', 'data-done': String(done(task)) },
-        h('span', { className: 'lp-title', title: task.title }, task.title),
+        h('span', { className: 'lp-title', title: task.title }, task.title,
+          task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' }, t('studyExternalLabel')) : null),
         h('div', { className: 'lp-today-study-targets lp-meta' },
           h('span', null, `${t('studyNewLabel')} ${task.answeredNew ?? 0}/${task.targetNew ?? task.dailyNew ?? 0}`),
           h('span', null, `${t('studyReviewLabel')} ${task.answeredReview ?? 0}/${task.targetReview ?? task.dailyReview ?? 0}`),
