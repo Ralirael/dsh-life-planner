@@ -7,6 +7,29 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 
 界面自带一张随包分发的默认背景图（`plugin/assets/default-background.webp`，1920×1080 webp），装好即有背景。
 
+## 界面预览
+
+以下界面使用 Clawd 皮肤和示例数据。
+
+![外部工作区显示学习目录、Agent 和最近同步时间](https://github.com/Ralirael/dsh-life-planner/releases/download/v0.9.43/external-workspaces.png)
+
+<details>
+<summary>查看更多预览（导入预设、今日学习、日历）</summary>
+
+**导入学习预设**
+
+![导入前确认将追加到 AGENTS.md 的学习预设](https://github.com/Ralirael/dsh-life-planner/releases/download/v0.9.43/preset-import-preview.png)
+
+**今日学习**
+
+![今日学习汇总外部任务的新学与复习进度](https://github.com/Ralirael/dsh-life-planner/releases/download/v0.9.43/synced-study-progress.png)
+
+**日历**
+
+![规划日历显示月历、天气、农历和当天任务](https://github.com/Ralirael/dsh-life-planner/releases/download/v0.9.43/planning-calendar.png)
+
+</details>
+
 ---
 
 ## ⚠️ 安装前必读：两个 bundle 都要装
