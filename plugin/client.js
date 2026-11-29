@@ -480,13 +480,18 @@ const DICTS = {
     noticeTitle: '计划提醒',
     enableNotify: '启用系统通知',
     notifyTest: '发送测试通知',
-    notifyState: '系统通知：{s}',
+    notifyState: '网页通知权限 · {s}',
+    notifySending: '正在向系统发送测试通知…',
     notifyDefault: '尚未授权',
     notifyGranted: '已允许系统通知',
     notifyDenied: '系统拒绝了通知权限，请在系统设置里允许 DSH 通知',
     notifyUnsupported: '当前环境不支持系统通知，提醒只会显示在页面右上角',
     notifySent: '已发送测试通知；没看到请检查系统「勿扰模式」',
     notifyTestBody: '如果你看到这条通知，说明系统通知可用。',
+    notifyWindowsSent: '已通过 DSH 向 Windows 提交通知。未看到横幅时，可查看通知中心。',
+    notifyWindowsDisabled: 'Windows 已关闭 DSH 或全局通知，请检查系统的通知设置。',
+    notifyWindowsUnregistered: 'Windows 未找到已登记的 DSH 应用，请检查开始菜单中的 DeepSeek Harness。',
+    notifyWindowsUnavailable: 'Windows 未能接收 DSH 的测试通知，请检查系统通知是否可用。',
     notifyFailed: '失败：{e}',
     fWeekdayWindows: '工作日提醒时段（如 10:00-13:00,19:00-02:00）',
     fWeekendWindows: '周末提醒时段',
@@ -980,13 +985,18 @@ const DICTS = {
     noticeTitle: 'Plan reminder',
     enableNotify: 'Enable system notifications',
     notifyTest: 'Send a test notification',
-    notifyState: 'System notifications: {s}',
+    notifyState: 'Web notification permission · {s}',
+    notifySending: 'Sending the test notification…',
     notifyDefault: 'not requested',
     notifyGranted: 'allowed',
     notifyDenied: 'denied by the system; allow DSH notifications in system settings',
     notifyUnsupported: 'this environment has no system notifications; reminders stay in the panel corner',
     notifySent: 'Test notification sent; check Do Not Disturb if it did not appear',
     notifyTestBody: 'Seeing this means system notifications work.',
+    notifyWindowsSent: 'Sent to Windows as DSH. If no banner appears, check Notification Center.',
+    notifyWindowsDisabled: 'Windows has disabled notifications for DSH or for all apps. Check Windows notification settings.',
+    notifyWindowsUnregistered: 'Windows could not find a registered DSH app. Check for DeepSeek Harness in Start.',
+    notifyWindowsUnavailable: 'Windows could not accept the DSH test notification. Check whether system notifications are available.',
     notifyFailed: 'failed: {e}',
     fWeekdayWindows: 'Weekday reminder windows (e.g. 10:00-13:00,19:00-02:00)',
     fWeekendWindows: 'Weekend reminder windows',
@@ -6206,6 +6216,7 @@ function SettingsModal(props) {
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   );
   const [feedback, setFeedback] = React.useState('');
+  const [testingNotification, setTestingNotification] = React.useState(false);
   const [types, setTypes] = React.useState(props.settings?.taskTypes || []);
   const [tags, setTags] = React.useState(props.settings?.tags || []);
   const [tagDraft, setTagDraft] = React.useState('');
@@ -6428,10 +6439,20 @@ function SettingsModal(props) {
   };
 
   const testNotify = async () => {
+    if (testingNotification) return;
     const title = t('noticeTitle');
     const message = t('notifyTestBody');
+    setTestingNotification(true);
+    setFeedback(t('notifySending'));
     try {
-      const result = await api('notifications.test', { title, message });
+      const result = await api('notifications.test', { title, message }, { retries: 0 });
+      if (result.channel === 'windows-toast') {
+        const status = result.sent ? 'notifyWindowsSent' :
+          result.reason === 'disabled' ? 'notifyWindowsDisabled' :
+            result.reason === 'unregistered' ? 'notifyWindowsUnregistered' : 'notifyWindowsUnavailable';
+        setFeedback(t(status));
+        return;
+      }
       if (!result.sent) {
         if (typeof Notification === 'undefined') { report('unsupported'); return; }
         if (Notification.permission !== 'granted') { report(Notification.permission); return; }
@@ -6440,6 +6461,8 @@ function SettingsModal(props) {
       setFeedback(t('notifySent'));
     } catch (error) {
       setFeedback(t('notifyFailed').replace('{e}', (error && error.message) || 'send failed'));
+    } finally {
+      setTestingNotification(false);
     }
   };
 
@@ -6840,12 +6863,14 @@ function SettingsModal(props) {
         h(
           'div',
           { className: 'lp-toolbar', style: { marginTop: 6 } },
-          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: testNotify }, t('notifyTest')),
+          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: testNotify,
+            disabled: testingNotification, 'aria-busy': testingNotification }, t('notifyTest')),
           permission === 'granted'
             ? null
             : h('button', { className: 'lp-btn-ghost', type: 'button', onClick: askPermission }, t('enableNotify')),
           h('span', { className: 'lp-settings-status' }, t('notifyState').replace('{s}', t('notifyPermission_' + permission))),
         ),
+        feedback ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
       ),
       advanced('settingsNotifyWindows',
         h('div', { className: 'lp-setting-grid' },
@@ -7039,7 +7064,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.43`,
+      title: `${t('settings')} · v0.9.44`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -7061,7 +7086,7 @@ function SettingsModal(props) {
       ),
       h('div', { className: 'lp-settings-body', key: page },
         error ? h('div', { className: 'lp-err', role: 'alert' }, error) : null,
-        feedback ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
+        feedback && page !== 'notify' ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
         page === 'tags' ? tagsPage() : page === 'general' ? generalPage() : page === 'notify' ? notifyPage() : appearancePage()),
     ),
       h(

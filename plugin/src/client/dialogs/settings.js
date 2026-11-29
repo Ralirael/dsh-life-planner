@@ -53,6 +53,7 @@ function SettingsModal(props) {
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   );
   const [feedback, setFeedback] = React.useState('');
+  const [testingNotification, setTestingNotification] = React.useState(false);
   const [types, setTypes] = React.useState(props.settings?.taskTypes || []);
   const [tags, setTags] = React.useState(props.settings?.tags || []);
   const [tagDraft, setTagDraft] = React.useState('');
@@ -275,10 +276,20 @@ function SettingsModal(props) {
   };
 
   const testNotify = async () => {
+    if (testingNotification) return;
     const title = t('noticeTitle');
     const message = t('notifyTestBody');
+    setTestingNotification(true);
+    setFeedback(t('notifySending'));
     try {
-      const result = await api('notifications.test', { title, message });
+      const result = await api('notifications.test', { title, message }, { retries: 0 });
+      if (result.channel === 'windows-toast') {
+        const status = result.sent ? 'notifyWindowsSent' :
+          result.reason === 'disabled' ? 'notifyWindowsDisabled' :
+            result.reason === 'unregistered' ? 'notifyWindowsUnregistered' : 'notifyWindowsUnavailable';
+        setFeedback(t(status));
+        return;
+      }
       if (!result.sent) {
         if (typeof Notification === 'undefined') { report('unsupported'); return; }
         if (Notification.permission !== 'granted') { report(Notification.permission); return; }
@@ -287,6 +298,8 @@ function SettingsModal(props) {
       setFeedback(t('notifySent'));
     } catch (error) {
       setFeedback(t('notifyFailed').replace('{e}', (error && error.message) || 'send failed'));
+    } finally {
+      setTestingNotification(false);
     }
   };
 
@@ -687,12 +700,14 @@ function SettingsModal(props) {
         h(
           'div',
           { className: 'lp-toolbar', style: { marginTop: 6 } },
-          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: testNotify }, t('notifyTest')),
+          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: testNotify,
+            disabled: testingNotification, 'aria-busy': testingNotification }, t('notifyTest')),
           permission === 'granted'
             ? null
             : h('button', { className: 'lp-btn-ghost', type: 'button', onClick: askPermission }, t('enableNotify')),
           h('span', { className: 'lp-settings-status' }, t('notifyState').replace('{s}', t('notifyPermission_' + permission))),
         ),
+        feedback ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
       ),
       advanced('settingsNotifyWindows',
         h('div', { className: 'lp-setting-grid' },
@@ -908,7 +923,7 @@ function SettingsModal(props) {
       ),
       h('div', { className: 'lp-settings-body', key: page },
         error ? h('div', { className: 'lp-err', role: 'alert' }, error) : null,
-        feedback ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
+        feedback && page !== 'notify' ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
         page === 'tags' ? tagsPage() : page === 'general' ? generalPage() : page === 'notify' ? notifyPage() : appearancePage()),
     ),
       h(

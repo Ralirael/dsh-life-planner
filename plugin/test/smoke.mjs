@@ -6,12 +6,15 @@
  */
 
 import { mkdtemp, mkdir } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
 import { readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { shouldRefreshCalendar } from '../src/host/calendar-advice.js'
+import { macNotificationScript, sendWindowsToast } from '../src/host/system-notifications.js'
 
-const home = await mkdtemp(join(tmpdir(), 'life-planner-smoke-'))
+const home = await mkdtemp(join(process.env.LIFE_PLANNER_TEST_ROOT || tmpdir(), 'life-planner-smoke-'))
 process.env.DSH_HOME = home
 process.env.LIFE_PLANNER_DEV = '1'
 // Registering a study task checks that its workspace exists.
@@ -69,6 +72,35 @@ function assert(condition, message) {
   if (!condition) throw new Error(`ASSERT: ${message}`)
   console.log(`ok - ${message}`)
 }
+
+const simulatedWindowsToast = (reply, code = 0) => (_shell, args, options) => {
+  const payload = JSON.parse(options.env.LP_NOTIFICATION)
+  const script = Buffer.from(args.at(-1), 'base64').toString('utf16le')
+  if (!args.includes('-STA') || !script.includes('CreateToastNotifier($sender.AppID)') ||
+      !script.includes('electron.app.DeepSeek Harness') || payload.title !== '通知 <示例>') {
+    throw new Error('The Windows sender must use the registered identity and receive text as data')
+  }
+  const child = new EventEmitter()
+  child.stdout = new PassThrough()
+  queueMicrotask(() => {
+    child.stdout.end(reply)
+    child.emit('close', code)
+  })
+  return child
+}
+
+const toast = (reply, code) => sendWindowsToast('通知 <示例>', '带引号的文本', simulatedWindowsToast(reply, code))
+const acceptedToast = await toast('sent')
+assert(acceptedToast.sent && acceptedToast.channel === 'windows-toast', 'Windows reports success only after the DSH toast was submitted')
+assert((await toast('disabled')).reason === 'disabled' && (await toast('unregistered')).reason === 'unregistered', 'the Windows test retains the reason for disabled notifications or a missing sender')
+assert(!(await toast('')).sent && !(await toast('sent', 1)).sent, 'a Windows process exit alone does not report successful delivery')
+const escapedMacBody = 'a'.repeat(399) + '"'
+assert(macNotificationScript('复习\\记录', escapedMacBody + '超长') ===
+  'display notification "' + 'a'.repeat(399) + '\\"" with title "复习\\\\记录"',
+  'the macOS notification preserves an escaped quote at the length limit')
+assert(macNotificationScript('学习\n提醒', '完成 \u0000今日任务') ===
+  'display notification "完成  今日任务" with title "学习 提醒"',
+  'the macOS notification preserves text while replacing control characters')
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
 const call = async (name, args) => clone(await tools.get(name).definition.execute(args || {}, {}))

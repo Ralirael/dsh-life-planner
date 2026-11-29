@@ -21,6 +21,7 @@ import { calendarAdvice, shouldRefreshCalendar } from './src/host/calendar-advic
 import { clampMastery, scoreKnowledgeAnswer, selectKnowledgeQuestions, studyQuestionTable } from './src/host/study-knowledge.mjs'
 import { chooseStudyFolder, createExternalStudy, ExternalStudyInputError } from './src/host/external-study.mjs'
 import { trimText } from './src/host/study-workspace-protocol.mjs'
+import { macNotificationScript, sendWindowsToast } from './src/host/system-notifications.js'
 
 export const inject = ['tools']
 
@@ -671,21 +672,22 @@ function spawnDetached(command, args, options = {}) {
 }
 
 async function hostNotify(title, body) {
+  if (process.platform === 'win32') return sendWindowsToast(title, body)
   if (systemNotifier) {
     try {
       const toast = new systemNotifier({ title, body, silent: false })
       toast.show()
-      return true
+      return { sent: true }
     } catch {
       // Fall through to the platform notifier.
     }
   }
-  return platformNotify(title, body)
+  return { sent: await platformNotify(title, body) }
 }
 
 /**
  * The DSH desktop Host runs under `ELECTRON_RUN_AS_NODE`, so `require('electron')`
- * never resolves there and the Electron `Notification` class is unavailable.
+ * is unavailable there, so desktop hosts need a platform notifier.
  * macOS still has a native notifier on every install: `osascript` posts a user
  * notification through Notification Center without extra permissions.
  */
@@ -700,35 +702,9 @@ function notificationCommand(command, args, env = process.env) {
 }
 
 function platformNotify(title, body) {
-  if (process.platform === 'win32') {
-    const script = [
-      "$ErrorActionPreference='Stop'",
-      'Add-Type -AssemblyName System.Windows.Forms,System.Drawing',
-      '$message=ConvertFrom-Json -InputObject $env:LP_NOTIFICATION',
-      '$icon=[System.Windows.Forms.NotifyIcon]::new()',
-      'try {',
-      '  $icon.Icon=[System.Drawing.SystemIcons]::Information',
-      '  $icon.Visible=$true',
-      '  $icon.ShowBalloonTip(7000,$message.title,$message.body,[System.Windows.Forms.ToolTipIcon]::Info)',
-      '  Start-Sleep -Seconds 8',
-      '} finally { $icon.Dispose() }',
-    ].join('\n')
-    return notificationCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-      ...process.env, LP_NOTIFICATION: JSON.stringify({ title, body }),
-    })
-  }
   if (process.platform === 'linux') return notificationCommand('notify-send', ['--', title, body])
   if (process.platform !== 'darwin' || !existsSync(OSASCRIPT)) return false
-  // AppleScript string literals only need backslash and double-quote escapes;
-  // newlines collapse so the banner stays one line.
-  const quote = (value) =>
-    String(value || '')
-      .replace(/\\/g, '\\\\')
-      .replace(/"/g, '\\"')
-      .replace(/[\r\n]+/g, ' ')
-      .slice(0, 400)
-  const script = `display notification "${quote(body)}" with title "${quote(title)}"`
-  return notificationCommand(OSASCRIPT, ['-e', script])
+  return notificationCommand(OSASCRIPT, ['-e', macNotificationScript(title, body)])
 }
 
 /**
@@ -1385,7 +1361,7 @@ function createStore() {
     const detail = [row.title, row.due_at && new Date(row.due_at).toLocaleString(), row.priority != null && `P${row.priority}`]
       .filter(Boolean).join(' · ')
     Promise.resolve(hostNotify(title, detail))
-      .then((sent) => {
+      .then(({ sent }) => {
         if (sent && !storeClosed) db.prepare('UPDATE notifications SET host_notified=1 WHERE id=?').run(row.id)
       })
       .catch((error) => console.error('[life-planner] system notification failed', error))
@@ -5645,8 +5621,8 @@ export function apply(ctx, config = {}) {
               case 'notifications.test': {
                 const title = String(body.title || 'Life Planner').slice(0, 100)
                 const message = String(body.message || '').slice(0, 400)
-                const sent = !DEV && await hostNotify(title, message)
-                writeJson(res, 200, { ok: true, data: { sent } })
+                const result = DEV ? { sent: false } : await hostNotify(title, message)
+                writeJson(res, 200, { ok: true, data: result })
                 return
               }
               case 'dev.scan': {

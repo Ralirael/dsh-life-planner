@@ -44,7 +44,7 @@ const fakeWindow = {
 }
 
 const run = new Function('window', code.replace('__internals: {',
-  '__internals: { BoardView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, StudyOverview, TodayStudyProgress, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
+  '__internals: { BoardView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
 run(fakeWindow)
 
 if (!captured) throw new Error('client.js never called window.__ModuleLoader__.load')
@@ -200,6 +200,44 @@ const modal = descendants(Modal({ title: 'Editor', children: [details, footer] }
 const modalBody = modal.find((node) => node.props.className === 'lp-modal-body')
 assert(modalBody.children.includes(details) && !modalBody.children.includes(footer) && modal.includes(footer),
   'advanced fields scroll inside the modal while actions stay outside the body')
+
+const normalState = ReactStub.useState
+const savedFetch = globalThis.fetch
+const notificationState = []
+let hookIndex = 0
+let notificationReply
+try {
+  ReactStub.useState = (initial) => {
+    const index = hookIndex++
+    if (!(index in notificationState)) notificationState[index] = typeof initial === 'function' ? initial() : initial
+    return [notificationState[index], (value) => {
+      notificationState[index] = typeof value === 'function' ? value(notificationState[index]) : value
+    }]
+  }
+  globalThis.document = { baseURI: 'http://preview.invalid/' }
+  globalThis.fetch = (url, init) => {
+    assert(url.pathname === '/life-planner/api/notifications.test' && init.method === 'POST',
+      'the settings button calls the host notification test')
+    return new Promise((resolve) => { notificationReply = resolve })
+  }
+  const settings = () => {
+    hookIndex = 0
+    return descendants(plugin.__internals.SettingsModal({ t: (key) => key, settings: {}, initialPage: 'notify' }))
+  }
+  const testButton = (nodes) => nodes.find((node) => node.type === 'button' && node.children.includes('notifyTest'))
+  const notifyStatus = (nodes) => nodes.find((node) => node.props.role === 'status')?.children[0]
+  const click = testButton(settings()).props.onClick()
+  const sending = settings()
+  assert(testButton(sending).props.disabled && notifyStatus(sending) === 'notifySending', 'the notification button reports sending immediately')
+  notificationReply(Response.json({ ok: true, data: { sent: true, channel: 'windows-toast' } }))
+  await click
+  const completed = settings()
+  assert(!testButton(completed).props.disabled && notifyStatus(completed) === 'notifyWindowsSent', 'the notification button shows the Windows submission result')
+} finally {
+  ReactStub.useState = normalState
+  globalThis.fetch = savedFetch
+  delete globalThis.document
+}
 
 const anchored = plugin.__internals.anchoredMenuPosition(
   { left: 233, right: 262, top: 258, bottom: 286, width: 29 },
