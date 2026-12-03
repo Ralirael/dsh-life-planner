@@ -239,7 +239,7 @@ try {
   delete globalThis.document
 }
 
-const shareState = [[],
+const shareState = [[{ id: 'parent', groupId: 'parent', path: '/study/parent', title: 'Parent', toolsShared: true }],
   [{ id: 'course', title: 'Course', parentGroupId: 'parent', externalWorkspaceId: 'already-linked', workspacePath: '/study/parent/course' }],
   [{ id: 'parent', title: 'Parent', root: '/study/parent' }],
 ]
@@ -258,6 +258,9 @@ try {
   }
   const button = render().find((node) => node.type === 'button' && node.children.includes('studyExternalShare'))
   assert(button, 'the external workspaces tab offers a separate sharing action')
+  const controls = render().filter((node) => node.type === 'button').flatMap((node) => node.children)
+  assert(controls.includes('studyExternalToolsRevoke') && controls.includes('studyExternalHabitsShare'),
+    'the external workspace UI allows revoking tools and granting habits independently')
   // Open the sharing dialog with the same initial values as the button.
   shareState[3] = { path: '', taskId: '', groupId: '', share: true }
   const picker = render().find((node) => node.props.label === 'studyExternalTask')

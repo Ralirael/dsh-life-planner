@@ -44,7 +44,7 @@ const DICTS = {
     studyGrading_lenient: "宽松 · 判对",
     notifyStudy: "学习任务开始",
     habitSessions: "按学习对话统计",
-    habitTimingScope: '记录前台学习对话时间。连续 5 分钟无操作时暂停。',
+    habitTimingScope: '记录 DSH 前台学习时间，连续 5 分钟无操作时暂停。外部学习仅计入客户端实测并提交的时段。',
     habitHourly: "常用学习时段",
     habitCompletion: "近 14 天完成情况",
     habitStudyDone: "学习目标达成日数",
@@ -187,6 +187,14 @@ const DICTS = {
     studyExternalRelocate: '重新定位',
     studyExternalMissing: '目录已移动或无法访问',
     studyExternalDetach: '解除关联',
+    studyExternalHabitsShare: '共享习惯摘要',
+    studyExternalHabitsRevoke: '停止共享习惯',
+    studyExternalHabitsShared: '已共享近 14 天习惯摘要',
+    studyExternalHabitsConfirm: '允许此工作区的 Agent 读取近 14 天的学习时长和达标汇总？摘要会写入此工作区。内容没有会话名称或原文。',
+    studyExternalToolsShare: '授权学习工具',
+    studyExternalToolsRevoke: '撤销学习工具',
+    studyExternalToolsShared: '已授权学习工具',
+    studyExternalToolsConfirm: '允许此工作区的 Agent 使用 DSH 学习工具？课程操作限于已共享课程。此授权也允许访问和修改全局书架、科目及周时间表。习惯摘要另行授权。',
     studyExternalDetachConfirm: '解除这个文件夹的关联？学习任务、已同步进度和文件都会保留。',
     studyExternalWaiting: '等待首条记录',
     studyExternalAgentPending: '等待 Agent 接手',
@@ -574,7 +582,7 @@ const DICTS = {
     studyGrading_lenient: "Lenient · mark correct",
     notifyStudy: "Study task starting",
     habitSessions: "By study conversation",
-    habitTimingScope: 'Time is tracked in foreground study conversations and pauses after 5 minutes of inactivity.',
+    habitTimingScope: 'DSH tracks foreground study time and pauses after 5 minutes of inactivity. External time is counted when the other app reports a measured interval.',
     habitHourly: "Usual study hours",
     habitCompletion: "Completion in the past 14 days",
     habitStudyDone: "Study goal days achieved",
@@ -717,6 +725,14 @@ const DICTS = {
     studyExternalRelocate: 'Locate folder',
     studyExternalMissing: 'Folder moved or unavailable',
     studyExternalDetach: 'Disconnect',
+    studyExternalHabitsShare: 'Share habit summary',
+    studyExternalHabitsRevoke: 'Stop sharing habits',
+    studyExternalHabitsShared: 'Sharing the 14-day habit summary',
+    studyExternalHabitsConfirm: 'Allow agents in this workspace to read 14 days of study time and goal completion? The summary is saved in this workspace and omits conversation names and transcripts.',
+    studyExternalToolsShare: 'Authorize study tools',
+    studyExternalToolsRevoke: 'Revoke study tools',
+    studyExternalToolsShared: 'Study tools authorized',
+    studyExternalToolsConfirm: 'Allow agents in this workspace to use DSH study tools? Course tools only affect shared courses. This also grants access to edit the shared bookshelf, subjects, and weekly schedule. Habit summaries require separate authorization.',
     studyExternalDetachConfirm: 'Disconnect this folder? The task, synced history, and files will be kept.',
     studyExternalWaiting: 'Waiting for first sync',
     studyExternalAgentPending: 'Waiting for an agent',
@@ -7265,7 +7281,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.45`,
+      title: `${t('settings')} · v0.9.46`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -8095,6 +8111,11 @@ function ExternalStudyTab({ t, onReload }) {
     setForm(request);
     setPreview(details);
   });
+  const togglePermission = (folder, capability, enabled, confirmKey) => {
+    if (enabled || window.confirm(t(confirmKey))) {
+      perform(() => api('external-study.permissions', { id: folder.id, capability, enabled: !enabled }).then(setFolders));
+    }
+  };
   const displayUpdatedAt = (value) => value ? new Date(value).toLocaleString() : t('studyExternalWaiting');
   const shareTarget = (value) => {
     const group = groups.find((item) => item.id === value);
@@ -8129,8 +8150,18 @@ function ExternalStudyTab({ t, onReload }) {
                 : [folder.shared ? t('studyExternalShared') : folder.agent || t('studyExternalAgentPending'),
                   folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)]).join(' · ')),
               folder.error && !folder.missing ? h('div', { className: 'lp-err' }, folder.error) : null,
+              folder.habitsShared ? h('div', { className: 'lp-meta' }, t('studyExternalHabitsShared')) : null,
+              folder.toolsShared ? h('div', { className: 'lp-meta' }, t('studyExternalToolsShared')) : null,
             ),
             h('div', { className: 'lp-external-actions' },
+              (!folder.missing || folder.habitsShared) && h('button', {
+                className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => togglePermission(folder, 'habits', folder.habitsShared, 'studyExternalHabitsConfirm'),
+              }, t(folder.habitsShared ? 'studyExternalHabitsRevoke' : 'studyExternalHabitsShare')),
+              (!folder.missing || folder.toolsShared) && h('button', {
+                className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => togglePermission(folder, 'tools', folder.toolsShared, 'studyExternalToolsConfirm'),
+              }, t(folder.toolsShared ? 'studyExternalToolsRevoke' : 'studyExternalToolsShare')),
               folder.missing && (folder.parentGroupId || folder.groupId) ? null : folder.missing
                 ? h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                   onClick: () => { setError(''); setForm({ folder, path: '' }); },

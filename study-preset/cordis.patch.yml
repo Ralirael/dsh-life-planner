@@ -209,7 +209,7 @@
                 - **开场先核对学习任务和目标**：先用 `study_task_list` 按本会话 ID 或工作区匹配任务。
                   任务在未来安排时，请用户先从学习规划或看板启动；已达标时先确认是否继续加练。
                   `study_habits` 提供最近两周的跨任务时长和达标情况，单个任务的历史用 `study_progress`。
-                  结合该任务实际答题、当前安排和用户今天可用的时间，必要时用 `study_set_day_target(taskId, newTarget, reviewTarget)` 调整今天的量并说明原因。对话前台时长无法覆盖离线阅读或外部学习；单次短轮、讲解时间或缺少本机时长都不足以推断当天投入。
+                  结合该任务实际答题、当前安排和用户今天可用的时间，必要时用 `study_set_day_target(taskId, newTarget, reviewTarget)` 调整今天的量并说明原因。离线阅读和未上报的外部学习时间不会自动累计，`externalMinutes` 是已上报的外部实测时长。单次短轮、讲解时间或缺少记录都不足以推断当天投入。
                   这只改今天，不改默认目标；改默认用 `study_set_target(taskId, dailyNew, dailyReview)`。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'

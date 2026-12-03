@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { KIT, entry, readGroupSettings, studyDayInZone } from './study-workspace-protocol.mjs'
+import { KIT, entry, readGroupSettings, requireHabitSummary, studyDayInZone } from './study-workspace-protocol.mjs'
+import { studyToolClient } from './study-tool-client.mjs'
 
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
 const group = readGroupSettings(root)
@@ -13,7 +14,12 @@ const [action = 'status', ...args] = process.argv.slice(2)
 const day = studyDayInZone(new Date(), group.timeZone)
 
 if (action === 'status') {
-  console.log(JSON.stringify({ ...group, currentDay: day, stale: day !== group.day }))
+  const { habits, toolGrant, ...status } = group
+  console.log(JSON.stringify({ ...status, habitsShared: habits?.day === day, toolsShared: Boolean(toolGrant), currentDay: day, stale: day !== group.day }))
+} else if (action === 'habits') {
+  console.log(JSON.stringify(requireHabitSummary(group, day)))
+} else if (['tools', 'call', 'result'].includes(action)) {
+  console.log(JSON.stringify(await studyToolClient(root, group, action, args)))
 } else if (action === 'today') {
   if (day !== group.day) throw new Error('Open DSH to refresh the group for the new study day.')
   const filename = relative(root, resolve(root, args[0] || ''))
@@ -52,5 +58,5 @@ if (action === 'status') {
   if (result.error) throw result.error
   process.exitCode = result.status ?? 1
 } else {
-  throw new Error('Commands: status, today <JSON file or ->, course <taskId> <command>')
+  throw new Error('Commands: status, habits, tools, call <name> [JSON file or -], result <id>, today <JSON file or ->, course <taskId> <command>')
 }

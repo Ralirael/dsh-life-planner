@@ -7,3 +7,6 @@
 - 对某门课运行 `node .dsh-study/group.mjs course <课程ID> acquire`。只在本轮命令的 `LP_STUDY_HOLDER` 环境变量里使用返回的 holder。仍从父目录用 `course <课程ID> next 5` 取题、用 `course <课程ID> answer <roundId> -` 提交 JSON 答案。用同样的前缀执行 `status`、`pick -`、`add -`、`end-round <roundId>`、`finish` 和 `release`。未答题可留给接手的 Agent。
 - 分开持有不同课程的占用。同一门课有其他 Agent 持有时，先读材料或处理另一门课程。向用户逐题完整复述真实作答的题干，给出答案、误解分析、记忆提示和来源；讲解、跳题和阅读不计作答。用 `course <课程ID> release` 交接。
 - 作答和熟练度由每门课自己的工具一次记录，DSH 会同步到原课程。父任务以当天选中的各课程实际达标为完成条件。
+- 用户为父工作区授权学习工具后，从父目录运行 `node .dsh-study/group.mjs tools` 查看清单，使用 `call <工具名> -` 提交 JSON。课程操作传 `taskId`。收到 `pending` 时用 `result <请求ID>` 查询。由 DSH 处理目标修改、课程摘要、资料导入、周时间表和其他全局学习操作。
+- 用户也可单独授权习惯摘要。用 `node .dsh-study/group.mjs habits` 查看，外部客户端持有实际测量的时间区间时才使用 `study_report_activity`。
+- 授权后可用 `node .dsh-study/group.mjs course <课程ID> run <课程目录内的脚本.mjs>` 在本地运行资料处理程序，先获取该课程的占用。
