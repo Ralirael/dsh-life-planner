@@ -44,7 +44,7 @@ const fakeWindow = {
 }
 
 const run = new Function('window', code.replace('__internals: {',
-  '__internals: { BoardView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
+  '__internals: { api, createStudyClock, queueStudyActivity, BoardView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, ExternalStudyTab, studyLaneNodes, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
 run(fakeWindow)
 
 if (!captured) throw new Error('client.js never called window.__ModuleLoader__.load')
@@ -239,6 +239,42 @@ try {
   delete globalThis.document
 }
 
+const shareState = [[],
+  [{ id: 'course', title: 'Course', parentGroupId: 'parent', externalWorkspaceId: 'already-linked', workspacePath: '/study/parent/course' }],
+  [{ id: 'parent', title: 'Parent', root: '/study/parent' }],
+]
+let shareHook = 0
+try {
+  ReactStub.useState = (initial) => {
+    const index = shareHook++
+    if (!(index in shareState)) shareState[index] = initial
+    return [shareState[index], (value) => {
+      shareState[index] = typeof value === 'function' ? value(shareState[index]) : value
+    }]
+  }
+  const render = () => {
+    shareHook = 0
+    return descendants(plugin.__internals.ExternalStudyTab({ t: (key) => key, onReload() {} }))
+  }
+  const button = render().find((node) => node.type === 'button' && node.children.includes('studyExternalShare'))
+  assert(button, 'the external workspaces tab offers a separate sharing action')
+  // Open the sharing dialog with the same initial values as the button.
+  shareState[3] = { path: '', taskId: '', groupId: '', share: true }
+  const picker = render().find((node) => node.props.label === 'studyExternalTask')
+  assert(picker.props.options.some((option) => option.value === 'parent') &&
+    picker.props.options.some((option) => option.value === 'course' && option.label === 'Parent / Course'),
+  'the sharing picker includes parents and already linked courses')
+  picker.props.onChange('parent')
+  assert(shareState[3].groupId === 'parent' && !shareState[3].taskId &&
+    render().some((node) => node.type === 'input' && node.props.value === '/study/parent' && node.props.readOnly),
+  'sharing a parent binds its original folder')
+  picker.props.onChange('course')
+  assert(shareState[3].taskId === 'course' && !shareState[3].groupId && shareState[3].path === '/study/parent/course',
+  'switching to a course selects the original course folder and clears the parent target')
+} finally {
+  ReactStub.useState = normalState
+}
+
 const anchored = plugin.__internals.anchoredMenuPosition(
   { left: 233, right: 262, top: 258, bottom: 286, width: 29 },
   { width: 270, height: 300 },
@@ -247,6 +283,21 @@ const anchored = plugin.__internals.anchoredMenuPosition(
 assert(anchored.top + 200 < 258 && anchored.left + anchored.width <= 262, 'menus flip above a bottom-right trigger and fit in the viewport')
 
 const { StudyOverview, TodayStudyProgress, studyLocalDayKey, listSkinOptions, applySkin } = plugin.__internals
+const { studyLaneNodes } = plugin.__internals
+const standalone = { id: 'solo' }
+const firstCourse = { id: 'first', state: 'doing' }
+const secondCourse = { id: 'second', state: 'todo' }
+const mixedGroup = { id: 'mixed', tasks: [firstCourse, secondCourse] }
+const emptyGroup = { id: 'empty', tasks: [] }
+const nowLane = studyLaneNodes([standalone, firstCourse], [mixedGroup, emptyGroup], true)
+const laterLane = studyLaneNodes([secondCourse], [mixedGroup, emptyGroup])
+assert(nowLane.length === 3 && nowLane[0].task === standalone && nowLane[1].group === mixedGroup &&
+  nowLane[1].children[0] === firstCourse && nowLane[2].group === emptyGroup &&
+  laterLane.length === 1 && laterLane[0].group === mixedGroup && laterLane[0].children[0] === secondCourse,
+  'current and future courses share one parent identity and render only the courses in their lane')
+const rescheduled = studyLaneNodes([firstCourse, secondCourse], [mixedGroup, emptyGroup])
+assert(rescheduled.length === 1 && rescheduled[0].children.length === 2 &&
+  !studyLaneNodes([], [mixedGroup]).length, 'after rescheduling the group moves lanes without orphaned or duplicate rows')
 assert(studyLocalDayKey(new Date(2026, 10, 27, 3, 59)) === '2026-11-26' &&
   studyLocalDayKey(new Date(2026, 10, 27, 4)) === '2026-11-27', 'today study switches dates at local 04:00')
 const offeredSkins = listSkinOptions((key) => key)
@@ -306,6 +357,11 @@ try {
   assert(progress.some((node) => node.props.role === 'status' && node.children.includes('1/2 complete')) &&
     progress.some((node) => node.children.includes('New 2/5')) &&
     progress.some((node) => node.children.includes('Review 3/10')), 'today counts completion and shows new and review progress')
+  const sharedProgress = descendants(TodayStudyProgress({
+    t, tasks: [{ ...tasks[0], externalWorkspaceId: 'linked', shared: true }],
+  }))
+  assert(sharedProgress.some((node) => node.children.includes('studyExternalShared')),
+    'today labels a shared course consistently with study planning and external workspaces')
 } finally {
   ReactStub.useState = originalUseState
 }
@@ -338,6 +394,95 @@ try {
     'the mistake editor keeps the original lines and all options')
 } finally {
   ReactStub.useState = originalUseState
+}
+
+const previousFetch = globalThis.fetch
+const previousDocument = globalThis.document
+globalThis.document = { baseURI: 'http://example.invalid/' }
+try {
+  let writes = 0
+  let reads = 0
+  globalThis.fetch = async (url, request) => {
+    if (!String(url).endsWith('/audit-transport')) return previousFetch(url, request);
+    if (request.method === 'POST') {
+      writes++
+      throw new TypeError('connection lost after the write committed')
+    }
+    if (++reads === 1) return { status: 503 }
+    return { status: 200, json: async () => ({ ok: true, data: 'restored' }) }
+  }
+  const failed = await plugin.__internals.api('audit-transport', { title: 'synthetic' }).then(() => false, () => true)
+  assert(failed && writes === 1, 'a lost write response is not retried')
+  assert(await plugin.__internals.api('audit-transport') === 'restored' && reads === 2, 'reads can still retry after a temporary failure')
+} finally {
+  globalThis.fetch = previousFetch
+  if (previousDocument === undefined) delete globalThis.document
+  else globalThis.document = previousDocument
+}
+
+const { createStudyClock, queueStudyActivity } = plugin.__internals
+let observedAt = 10000
+let shown = true
+const spans = []
+const clock = createStudyClock({ now: () => observedAt, visible: () => shown, report: (from, to) => spans.push({ from, to }) })
+clock.sample()
+observedAt += 100
+clock.activity()
+assert(spans.length === 0, 'typing refreshes the idle deadline without generating per-keystroke requests')
+observedAt = 25000
+clock.sample()
+observedAt = 31625
+shown = false
+clock.stop()
+observedAt = 50000
+clock.sample()
+shown = true
+clock.activity()
+observedAt = 52500
+clock.stop()
+assert(JSON.stringify(spans) === JSON.stringify([{ from: 10000, to: 25000 }, { from: 25000, to: 31625 }, { from: 50000, to: 52500 }]),
+  'switching away flushes the exact last interval and time out of view is skipped')
+observedAt = 100000
+clock.activity()
+for (; observedAt < 396000; observedAt += 15000) clock.sample()
+observedAt = 410000
+clock.sample()
+assert(spans.at(-1).to === 400000, 'the last visible interval stops at the exact five-minute idle boundary')
+clock.activity()
+const afterIdle = spans.length
+observedAt += 120000
+clock.sample()
+assert(spans.length === afterIdle, 'a stalled renderer or computer sleep does not count the missing interval')
+
+const deliver = []
+const realTimeout = globalThis.setTimeout
+let retryActivity
+globalThis.document = { baseURI: 'http://example.invalid/' }
+globalThis.setTimeout = (callback, delay, ...args) => {
+  if (delay !== 5000) return realTimeout(callback, delay, ...args)
+  retryActivity = callback
+  return 1
+}
+globalThis.fetch = async (url, init) => {
+  if (!String(url).endsWith('/habit.beat')) return previousFetch(url, init)
+  deliver.push(JSON.parse(init.body).spans)
+  if (deliver.length === 1) throw new TypeError('simulated temporary transport loss')
+  return { ok: true }
+}
+try {
+  const instant = Date.now() - 1000
+  queueStudyActivity('synthetic-study-session', instant, instant + 600)
+  await new Promise(setImmediate)
+  queueStudyActivity('synthetic-study-session', instant + 600, instant + 900)
+  retryActivity()
+  await new Promise(setImmediate)
+  assert(deliver.length === 2 && deliver[1].length === 2 && deliver[1][0].from === deliver[0][0].from && deliver[1][0].to === deliver[0][0].to,
+    'a missed request retries the original span together with time observed since then')
+} finally {
+  globalThis.fetch = previousFetch
+  globalThis.setTimeout = realTimeout
+  if (previousDocument === undefined) delete globalThis.document
+  else globalThis.document = previousDocument
 }
 
 console.log('\nclient smoke test passed')

@@ -1,12 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scoreKnowledgeAnswer, selectKnowledgeQuestions, studyQuestionTable } from './study-knowledge.mjs'
-import { KIT, entry, knowledgeFile, readWorkspaceSettings, sourceDetails, studyDayInZone, trimText } from './study-workspace-protocol.mjs'
+import { KIT, entry, knowledgeFile, readGroupSettings, readWorkspaceSettings, sourceDetails, studyDayInZone, trimText, validWeekEntry } from './study-workspace-protocol.mjs'
 
-const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
+const script = fileURLToPath(import.meta.url)
+const hostCourseRoot = basename(script) === 'study-workspace-agent.mjs' ? process.env.LP_STUDY_COURSE_ROOT : undefined
+const root = realpathSync(hostCourseRoot || join(dirname(script), '..'))
 const settings = readWorkspaceSettings(root)
 if (!settings?.active) throw new Error('This workspace is disconnected. Reconnect it in DSH before studying.')
 const [command = 'status', first, second] = process.argv.slice(2)
@@ -15,6 +17,24 @@ const at = now.toISOString()
 const today = studyDayInZone(now, settings.timeZone)
 const template = settings.template
 const maxInput = 8 * 1024 * 1024
+const holder = trimText(process.env.LP_STUDY_HOLDER, 100)
+const leaseMs = 20 * 60000
+function checkHostAccess() {
+  const path = entry(root, [KIT, 'dsh-only.json'], 'file', 1024)
+  if (!path) return false
+  const { fingerprint } = JSON.parse(readFileSync(path, 'utf8'))
+  const proof = createHash('sha256').update(process.env.LP_STUDY_HOST_KEY || '').digest('hex')
+  const parent = dirname(root)
+  const fromHost = proof === fingerprint
+  if (fromHost || (process.env.LP_STUDY_GROUP_ROOT && !relative(parent, process.env.LP_STUDY_GROUP_ROOT))) {
+    const group = readGroupSettings(parent)
+    if (group?.active && !relative(parent, group.root) &&
+        group.tasks.some((task) => task.workspaceId === settings.id && task.folder === basename(root) && !task.missing)) return false
+  }
+  if (fromHost) return true
+  throw new Error('This course is available through the DSH parent study conversation only, unless its parent folder is shared.')
+}
+checkHostAccess()
 
 function readInput(value) {
   if (value === '-') {
@@ -36,12 +56,36 @@ db.exec('CREATE TABLE IF NOT EXISTS lp_external_journal (' +
   'seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);' +
   'CREATE INDEX IF NOT EXISTS lp_external_journal_workspace ON lp_external_journal(workspace_id,seq);' +
   'CREATE TABLE IF NOT EXISTS lp_external_rounds (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, questions TEXT NOT NULL, finished INTEGER NOT NULL DEFAULT 0);' +
-  'CREATE TABLE IF NOT EXISTS lp_external_round_answers (round_id TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY(round_id,item_id));')
+  'CREATE TABLE IF NOT EXISTS lp_external_round_answers (round_id TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY(round_id,item_id));' +
+  'CREATE TABLE IF NOT EXISTS lp_study_lease (workspace_id TEXT PRIMARY KEY, holder TEXT NOT NULL, expires INTEGER NOT NULL);')
+
+const currentLease = () => db.prepare('SELECT holder,expires FROM lp_study_lease WHERE workspace_id=?').get(settings.id)
+function renewLease(token) {
+  const expires = Date.now() + leaseMs
+  db.prepare('INSERT INTO lp_study_lease VALUES (?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET holder=excluded.holder,expires=excluded.expires')
+    .run(settings.id, token, expires)
+  return { holder: token, expiresAt: new Date(expires).toISOString() }
+}
+
+function checkWriter(grouped, parentOnly) {
+  if ((!grouped && !parentOnly) || ['claim', 'acquire', 'release'].includes(command)) return
+  const lease = currentLease()
+  if (!holder || lease?.holder !== holder || lease.expires <= Date.now()) {
+    throw new Error('Acquire this course before modifying it; another agent may have the current turn.')
+  }
+  renewLease(holder)
+}
 
 function transaction(run) {
   db.exec('BEGIN IMMEDIATE')
   try {
-    const result = run()
+    const current = readWorkspaceSettings(root)
+    if (!current?.active || current.id !== settings.id || (current.activeRoot && resolve(current.activeRoot) !== root)) {
+      throw new Error('This is no longer the active study workspace.')
+    }
+    const parentOnly = checkHostAccess()
+    checkWriter(current.grouped || current.shared, parentOnly)
+    const result = run(parentOnly)
     db.exec('COMMIT')
     return result
   } catch (error) {
@@ -77,23 +121,35 @@ function setup() {
 
 function progress() {
   const base = settings.day === today ? settings.progress : null
-  const result = { answeredNew: base?.answeredNew ?? 0, answeredReview: base?.answeredReview ?? 0 }
-  const events = db.prepare("SELECT at,payload FROM lp_external_journal WHERE workspace_id=? AND seq>? AND kind='answer'")
+  const target = settings.day === today ? settings.goal : settings.defaults
+  const result = { answeredNew: base?.answeredNew ?? 0, answeredReview: base?.answeredReview ?? 0,
+    doneToday: Boolean(settings.history?.history?.find((row) => row.day === today)?.done) }
+  const events = db.prepare("SELECT at,kind,payload FROM lp_external_journal WHERE workspace_id=? AND seq>? AND kind IN ('answer','finish') ORDER BY seq")
     .iterate(settings.id, settings.cursor)
   for (const row of events) {
     if (studyDayInZone(new Date(row.at), settings.timeZone) !== today) continue
-    const data = JSON.parse(row.payload)
-    for (const answer of data.answers) result[answer.isNew ? 'answeredNew' : 'answeredReview']++
+    if (row.kind === 'finish') { result.doneToday = true; continue }
+    for (const answer of JSON.parse(row.payload).answers) {
+      result[answer.isNew ? 'answeredNew' : 'answeredReview']++
+      if ((result.answeredNew >= target.newTarget || answer.poolNewEmpty) &&
+          (result.answeredReview >= target.reviewTarget || answer.poolReviewEmpty)) result.doneToday = true
+    }
   }
   return result
 }
 
 function status() {
+  const lease = currentLease()
   return {
     title: settings.title, day: today, grading: settings.grading, template, ...progress(),
     target: settings.day === today ? settings.goal : settings.defaults,
     history: settings.history, weeklyMinutes: settings.week,
-    shelf: settings.shelf, scheduled: settings.scheduled, importedThrough: settings.cursor,
+    shelf: settings.shelf, scheduled: Boolean(isScheduledForLater()), importedThrough: settings.cursor,
+    pendingEvents: db.prepare('SELECT COUNT(*) AS n FROM lp_external_journal WHERE workspace_id=? AND seq>?')
+      .get(settings.id, settings.cursor).n,
+    occupiedUntil: lease?.expires > Date.now() ? new Date(lease.expires).toISOString() : null,
+    grouped: Boolean(settings.grouped),
+    shared: Boolean(settings.shared),
   }
 }
 
@@ -101,11 +157,21 @@ function stableId(group, label) {
   return createHash('sha256').update(group + '\0' + label).digest('hex').slice(0, 32)
 }
 
+function workspaceSources(entries) {
+  return sourceDetails(entries).map((detail) => {
+    const shelf = settings.shelf?.find((item) => item.id === detail.shelfId)
+    if (!shelf) return detail
+    return { ...detail, title: shelf.title || detail.title, path: shelf.path,
+      url: shelf.kind === 'url' ? shelf.path : detail.url }
+  })
+}
+
 function addItems(values) {
   if (!Array.isArray(values) || !values.length || values.length > 500) throw new Error('Provide 1–500 knowledge items')
   const main = setup()
   db.exec("CREATE TABLE IF NOT EXISTS item_provenance (kind TEXT NOT NULL, item_id TEXT NOT NULL, shelf_id TEXT NOT NULL, locator TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(kind,item_id,shelf_id,locator));")
   const source = db.prepare('INSERT OR REPLACE INTO item_provenance VALUES (?,?,?,?,?)')
+  const previousTitle = db.prepare("SELECT CASE WHEN json_valid(detail) THEN json_extract(detail, '$.title') END AS title FROM item_provenance WHERE kind=? AND item_id=? AND shelf_id='' AND locator=?")
   const ids = []
   for (const input of values) {
     const table = ({ chapter: 'chapters', point: 'points', question: 'questions', card: 'cards' })[input?.kind] ?? main
@@ -116,20 +182,26 @@ function addItems(values) {
     const keys = {
       cards: ['front', 'back', 'extra'], points: ['title', 'detail', 'chapter_id'], questions: ['prompt', 'answer', 'explanation'],
     }
-    const id = trimText(input.id, 160) || stableId(table, label)
+    const explicitId = trimText(input.id, 160)
     if (table === 'chapters') {
+      const id = explicitId || stableId(table, label)
       db.prepare('INSERT INTO chapters(id,title) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title').run(id, label)
       ids.push(id)
       continue
     }
     const [labelKey, answerKey, extraKey] = keys[table]
     const cols = db.prepare('PRAGMA table_info(' + table + ')').all().map((row) => row.name)
-    const previous = db.prepare('SELECT id FROM ' + table + ' WHERE id=? OR ' + labelKey + '=? ORDER BY id=? DESC LIMIT 1').get(id, label, id)
+    const scoped = table === 'points' && cols.includes('chapter_id')
+    const chapter = scoped ? trimText(input.chapterId ?? input.extra, 4000) : ''
+    const id = explicitId || stableId(table, scoped ? chapter + '\0' + label : label)
+    const byId = explicitId ? db.prepare('SELECT id FROM ' + table + ' WHERE id=?').get(explicitId) : null
+    const previous = byId || (scoped
+      ? db.prepare("SELECT id FROM points WHERE title=? AND COALESCE(chapter_id,'')=? LIMIT 1").get(label, chapter)
+      : db.prepare('SELECT id FROM ' + table + ' WHERE ' + labelKey + '=? LIMIT 1').get(label))
     const itemId = previous?.id ?? id
     const fields = new Map([[labelKey, label], [answerKey, answer]])
-    if (cols.includes(extraKey) && (input.extra !== undefined || input.chapterId !== undefined)) {
-      fields.set(extraKey, trimText(input.extra ?? input.chapterId, 4000))
-    }
+    if (scoped && (input.chapterId !== undefined || input.extra !== undefined)) fields.set(extraKey, chapter)
+    else if (!scoped && cols.includes(extraKey) && input.extra !== undefined) fields.set(extraKey, trimText(input.extra, 4000))
     if (cols.includes('options') && Array.isArray(input.options)) {
       fields.set('options', JSON.stringify(input.options.slice(0, 16).map((opt) => trimText(opt, 3000))))
     }
@@ -142,8 +214,13 @@ function addItems(values) {
       db.prepare('INSERT INTO ' + table + ' (id,' + [...fields.keys()].join(',') + ') VALUES (?,' + [...fields].map(() => '?').join(',') + ')')
         .run(itemId, ...fields.values())
     }
-    for (const detail of sourceDetails(input.sources)) {
-      source.run(table, String(itemId), detail.shelfId || '', JSON.stringify([detail.path, detail.url, detail.file, detail.pdfPage, detail.bookPage, detail.section]), JSON.stringify(detail))
+    for (const detail of workspaceSources(input.sources)) {
+      const locator = [detail.path, detail.url, detail.file, detail.pdfPage, detail.bookPage, detail.section]
+      if (!detail.shelfId && !detail.path && !detail.url && !detail.file && detail.title) {
+        const old = previousTitle.get(table, String(itemId), JSON.stringify(locator))
+        if (old?.title !== detail.title) locator.push(detail.title)
+      }
+      source.run(table, String(itemId), detail.shelfId || '', JSON.stringify(locator), JSON.stringify(detail))
     }
     if (table === 'questions' && Array.isArray(input.pointIds) && tables().includes('question_points')) {
       const link = db.prepare('INSERT OR IGNORE INTO question_points(question_id,point_id) SELECT ?,id FROM points WHERE id=?')
@@ -154,21 +231,23 @@ function addItems(values) {
   return { ids }
 }
 
-function nextRound(count) {
+function isScheduledForLater() {
+  return settings.scheduled && (!settings.scheduledAt || Date.parse(settings.scheduledAt) > now.getTime())
+}
+
+function nextRound(count, itemIds) {
+  if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before asking questions.')
   const existing = db.prepare('SELECT id,questions FROM lp_external_rounds WHERE workspace_id=? AND finished=0').get(settings.id)
   if (existing) {
     const answered = new Set(db.prepare('SELECT item_id FROM lp_external_round_answers WHERE round_id=?').all(existing.id).map((row) => row.item_id))
     return { roundId: existing.id, resumed: true, questions: JSON.parse(existing.questions).filter((question) => !answered.has(String(question.itemId))) }
-  }
-  if (settings.scheduled && (!settings.scheduledAt || Date.parse(settings.scheduledAt) > now.getTime())) {
-    throw new Error('This task is scheduled for later. Start it in DSH before asking new questions.')
   }
   if (!studyQuestionTable(tables())) return { questions: [], needsMaterials: true }
   const take = Math.max(1, Math.min(20, Math.trunc(Number(count)) || 5))
   const current = status()
   const wantNew = Math.max(0, Math.min(take, current.target.newTarget - current.answeredNew))
   const wantReview = Math.max(0, Math.min(take - wantNew, current.target.reviewTarget - current.answeredReview))
-  const result = selectKnowledgeQuestions(db, { take, wantNew, wantReview, grading: settings.grading })
+  const result = selectKnowledgeQuestions(db, { take, wantNew, wantReview, grading: settings.grading, itemIds })
   if (!result.questions.length) return result
   const id = randomUUID()
   db.prepare('INSERT INTO lp_external_rounds (id,workspace_id,questions) VALUES (?,?,?)').run(id, settings.id, JSON.stringify(result.questions))
@@ -187,37 +266,64 @@ function recordAnswers(roundId, input) {
     const question = questions.get(id)
     if (!question) throw new Error('Answer item does not belong to this round: ' + id)
     if (!['correct', 'incorrect', 'partial'].includes(answer.verdict)) throw new Error('Unknown grading verdict')
-    if (round.finished || !writeAnswer.run(roundId, id).changes) continue
+    if (!writeAnswer.run(roundId, id).changes) continue
+    if (round.finished) throw new Error('Round closed before this item was answered')
+    if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before grading.')
     const score = scoreKnowledgeAnswer(db, question.itemId, answer.verdict, settings.grading, now)
     const detail = { itemId: id, isNew: score.isNew, correct: score.correct, mastered: score.mastered }
     if (score.correct !== true && !score.mastered) {
       const options = (question.options || []).map((option, index) => (index + 1) + '. ' + option)
       detail.mistake = {
-        question: [question.prompt, ...options].join('\n'),
+        question: trimText(answer.presentedQuestion, 60000) || [question.prompt, ...options].join('\n'),
         answer: String(question.answer),
         reason: trimText(answer.reason, 4000),
         memoryTip: trimText(answer.memoryTip, 4000),
         source: trimText(question.source, 1000),
-        sources: sourceDetails([...(question.sources || []), ...(Array.isArray(answer.sources) ? answer.sources : [])]),
+        sources: workspaceSources([...(question.sources || []), ...(Array.isArray(answer.sources) ? answer.sources : [])]),
       }
     }
     recorded.push({ ...detail, poolNewEmpty: score.poolNew === 0, poolReviewEmpty: score.poolReview === 0 })
   }
   if (recorded.length) journal('answer', { roundId, answers: recorded })
   const count = db.prepare('SELECT count(*) AS n FROM lp_external_round_answers WHERE round_id=?').get(roundId).n
-  const finished = count === questions.size
-  if (finished) db.prepare('UPDATE lp_external_rounds SET finished=1 WHERE id=?').run(roundId)
+  const finished = Boolean(round.finished) || count === questions.size
+  if (finished && !round.finished) db.prepare('UPDATE lp_external_rounds SET finished=1 WHERE id=?').run(roundId)
   return { recorded: recorded.length, finished, progress: progress() }
+}
+
+function endRound(roundId) {
+  const round = db.prepare('SELECT finished,questions FROM lp_external_rounds WHERE id=? AND workspace_id=?').get(roundId, settings.id)
+  if (!round) throw new Error('Unknown round')
+  if (round.finished) return { closed: true, skipped: 0 }
+  const answered = db.prepare('SELECT COUNT(*) AS n FROM lp_external_round_answers WHERE round_id=?').get(roundId).n
+  db.prepare('UPDATE lp_external_rounds SET finished=1 WHERE id=?').run(roundId)
+  return { closed: true, skipped: JSON.parse(round.questions).length - answered }
 }
 
 function weekPlan(values) {
   if (!Array.isArray(values) || !values.length || values.length > 7) throw new Error('Provide up to seven study days')
-  journal('week', { days: values })
+  if (!values.every(validWeekEntry) || new Set(values.map((row) => row.day)).size !== values.length) {
+    throw new Error('Provide distinct calendar dates with 0–720 whole minutes per day')
+  }
+  journal('week', { days: values.map(({ day, minutes, note }) => ({ day, minutes, note: trimText(note, 240) })) })
   return { queued: values.length }
 }
 
 const actions = {
   status,
+  acquire: (parentOnly) => {
+    const lease = currentLease()
+    const replacesExternalLease = parentOnly && lease && !lease.holder.startsWith('dsh:')
+    if (lease?.expires > Date.now() && !replacesExternalLease) {
+      if (lease.holder !== holder) throw new Error('This course is in use by another agent.')
+      return renewLease(holder)
+    }
+    return renewLease((parentOnly ? 'dsh:' : '') + randomUUID())
+  },
+  release: () => {
+    const released = holder && db.prepare('DELETE FROM lp_study_lease WHERE workspace_id=? AND holder=?').run(settings.id, holder).changes
+    return { released: Boolean(released) }
+  },
   claim: () => {
     const agent = trimText(first, 80)
     if (!agent) throw new Error('Give the name of the working app, e.g. Codex or Antigravity')
@@ -226,15 +332,18 @@ const actions = {
   },
   add: () => addItems(readInput(first)),
   next: () => nextRound(first),
+  pick: () => nextRound(undefined, readInput(first)),
   answer: () => recordAnswers(first, readInput(second)),
+  'end-round': () => endRound(first),
   finish: () => {
+    if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before finishing today.')
     journal('finish', {})
     return { day: today, queued: true }
   },
   week: () => weekPlan(readInput(first)),
 }
 try {
-  if (!Object.hasOwn(actions, command)) throw new Error('Commands: status, claim, add, next, answer, finish, week')
+  if (!Object.hasOwn(actions, command)) throw new Error('Commands: ' + Object.keys(actions).join(', '))
   const result = command === 'status' ? status() : transaction(actions[command])
   console.log(JSON.stringify(result))
 } finally {

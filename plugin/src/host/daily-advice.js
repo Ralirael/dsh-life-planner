@@ -1,11 +1,16 @@
-async function lookup(url, signal) {
+async function lookup(url, signal, failed) {
   try {
     const response = await fetch(url, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
       redirect: 'error',
     })
-    return response.ok ? await response.json() : null
-  } catch {
+    if (!response.ok) {
+      failed?.('http-' + response.status)
+      return null
+    }
+    return await response.json()
+  } catch (error) {
+    if (!signal.aborted) failed?.(error?.name === 'TimeoutError' ? 'timeout' : 'network')
     return null
   }
 }
@@ -18,7 +23,8 @@ async function resolveRegion(preference, signal) {
     for (const name of new Set([preference, locality])) {
       const params = new URLSearchParams({ name, count: '5', language: 'zh' })
       const result = await lookup('https://geocoding-api.open-meteo.com/v1/search?' + params, signal)
-      const matches = result?.results || []
+      const matches = Array.isArray(result?.results) ? result.results.filter((entry) =>
+        Number.isFinite(entry?.latitude) && Number.isFinite(entry?.longitude)) : []
       const match = matches.find((entry) => entry.country_code === systemCountry) || matches[0]
       if (match) return { label: preference, country: match.country_code, latitude: match.latitude, longitude: match.longitude }
     }
@@ -37,7 +43,9 @@ async function resolveRegion(preference, signal) {
 }
 
 async function weather(region, days, signal) {
-  if (!Number.isFinite(region?.latitude) || !Number.isFinite(region?.longitude)) return {}
+  if (!Number.isFinite(region?.latitude) || !Number.isFinite(region?.longitude)) {
+    return { forecasts: {}, error: 'location' }
+  }
   const params = new URLSearchParams({
     latitude: region.latitude.toFixed(2),
     longitude: region.longitude.toFixed(2),
@@ -46,21 +54,25 @@ async function weather(region, days, signal) {
     start_date: days[0],
     end_date: days.at(-1),
   })
-  const result = await lookup('https://api.open-meteo.com/v1/forecast?' + params, signal)
+  let error = ''
+  const result = await lookup('https://api.open-meteo.com/v1/forecast?' + params, signal, (reason) => { error = reason })
   const daily = result?.daily
-  if (!Array.isArray(daily?.time)) return {}
-  return Object.fromEntries(daily.time.flatMap((day, index) => {
-    if (!days.includes(day) || !Number.isFinite(daily.weather_code?.[index])) return []
+  if (!Array.isArray(daily?.time)) return { forecasts: {}, error: error || 'empty' }
+  const timeOfDay = (value) => typeof value === 'string' ? value.match(/T(\d{2}:\d{2})/)?.[1] : undefined
+  const forecasts = Object.fromEntries(daily.time.flatMap((day, index) => {
+    if (!days.includes(day) ||
+        ![daily.weather_code, daily.temperature_2m_min, daily.temperature_2m_max].every((values) => Number.isFinite(values?.[index]))) return []
     return [[day, {
       wmoCode: daily.weather_code[index],
       minC: daily.temperature_2m_min?.[index],
       maxC: daily.temperature_2m_max?.[index],
       precipitationProbability: daily.precipitation_probability_max?.[index],
       windKph: daily.wind_speed_10m_max?.[index],
-      sunrise: daily.sunrise?.[index]?.slice(11, 16),
-      sunset: daily.sunset?.[index]?.slice(11, 16),
+      sunrise: timeOfDay(daily.sunrise?.[index]),
+      sunset: timeOfDay(daily.sunset?.[index]),
     }]]
   }))
+  return { forecasts, error: forecasts[days[0]] ? '' : 'empty' }
 }
 
 async function holiday(region, day, signal) {
@@ -77,17 +89,23 @@ async function holiday(region, day, signal) {
   return match ? { name: match.localName, workday: false } : null
 }
 
-export async function fetchCalendarContext(preference, days, signal, previousRegion, locked) {
+export async function fetchCalendarContext(preference, days, signal, previousRegion, locked, {
+  includeHolidays = true, onWeather,
+} = {}) {
   const hasCoordinates = (region) => Number.isFinite(region?.latitude) && Number.isFinite(region?.longitude)
-  const detected = hasCoordinates(previousRegion) && (preference || locked)
+  const detected = hasCoordinates(previousRegion) && (preference || locked || !includeHolidays)
     ? previousRegion : await resolveRegion(preference, signal)
   const region = hasCoordinates(detected) || !hasCoordinates(previousRegion) ? detected : previousRegion
-  const [forecasts, ...holidays] = await Promise.all([
-    weather(region, days, signal),
-    ...days.map((day) => holiday(region, day, signal)),
-  ])
+  const weatherRequest = weather(region, days, signal).then(({ forecasts, error }) => {
+    if (!signal.aborted) onWeather?.({
+      region, error, days: Object.fromEntries(days.map((day) => [day, { weather: forecasts[day] || null }])),
+    })
+    return forecasts
+  })
+  const holidaysRequest = includeHolidays ? Promise.all(days.map((day) => holiday(region, day, signal))) : []
+  const [forecasts, holidays] = await Promise.all([weatherRequest, holidaysRequest])
   return { region, days: Object.fromEntries(days.map((day, index) => [
-    day, { weather: forecasts[day] || null, holiday: holidays[index] },
+    day, { weather: forecasts[day] || null, holiday: holidays[index] ?? null },
   ])) }
 }
 

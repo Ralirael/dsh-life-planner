@@ -44,6 +44,7 @@ const DICTS = {
     studyGrading_lenient: "宽松 · 判对",
     notifyStudy: "学习任务开始",
     habitSessions: "按学习对话统计",
+    habitTimingScope: '记录前台学习对话时间。连续 5 分钟无操作时暂停。',
     habitHourly: "常用学习时段",
     habitCompletion: "近 14 天完成情况",
     habitStudyDone: "学习目标达成日数",
@@ -68,6 +69,9 @@ const DICTS = {
     calendarLifeAdvice: "生活建议",
     calendarAdviceUpdated: "更新于",
     calendarRefreshing: "正在刷新日历信息…",
+    calendarWeatherLoading: '正在获取天气…',
+    calendarWeatherRetry: '稍后会自动重试天气。',
+    calendarWeatherManual: '可在地区设置里手动刷新天气。',
     calendarAdvicePending: "刷新后会根据天气和规划给出建议。",
     calendarAdviceTask: "优先安排「{n}」，并留出一段不被打断的时间。",
     calendarAdviceOverdue: "有 {n} 项任务已过期。先决定哪些今天处理，哪些需要重新排期。",
@@ -122,7 +126,8 @@ const DICTS = {
     exportData: '导出 JSON',
     importData: '导入 JSON',
     exported: '已导出',
-    imported: '导入完成：新增 {a} 条，覆盖 {u} 条',
+    imported: '导入完成，新增 {a} 个任务，更新 {u} 个任务，恢复 {r} 条学习与习惯记录',
+    backupScopeHint: '备份包含规划、学习索引、错题、书架、习惯和皮肤。学习目录中的知识库与原始资料请另行备份。新格式导入会保留本机已有记录。',
     invalidWindows: '时段格式不对，应形如 10:00-13:00,19:00-02:00',
     typeLabel: '任务类型',
     typeNone: '未分类',
@@ -139,13 +144,32 @@ const DICTS = {
     studyTabToday: '今日学习',
     studyTipTitle: '今日建议',
     studyTabPlan: '学习规划',
+    studyGroups: '父学习任务',
+    studyGroupCreate: '新建父学习任务',
+    studyGroupAdd: '加入已有学习任务',
+    studyGroupChooseToday: '选择今天的课程',
+    studyGroupUnplanned: '今天待安排',
+    studyGroupDshOnly: '仅 DSH',
+    studyGroupSharedCourse: '随父任务共享',
+    studyGroupExternalManagement: '同时允许外部 Agent 单独管理这门课',
+    studyGroupReturnToParent: '交回父对话管理',
+    studyGroupMigration: '确认后把课程复制到父目录并切换到新位置。原目录保留为备份。请先暂停该课程的 Agent。',
     studyTabShelf: '书架',
     studyTabMistakes: '错题集',
     studyTabHabit: '习惯',
     studyTabExternal: '外部工作区',
     studyExternalLabel: '外部学习',
     studyExternalImport: '导入文件夹',
+    studyExternalImportTask: '导入方式',
+    studyExternalShare: '共享已有学习任务',
+    studyExternalShared: 'DSH 与外部 Agent 共用',
+    studyExternalPickExisting: '选择已有任务',
+    studyExternalShareTaskNote: '在原目录安装学习工具，沿用任务、进度和学习库。子课程可单独授权。',
+    studyExternalShareGroupNote: '从父目录使用父任务和各门课程。课程依然保留在原分组。',
+    studyGroupSection: '父学习任务',
     studyExternalSync: '立即同步',
+    studyExternalRefreshPreset: '更新学习预设',
+    studyExternalRefreshNotice: '更新文件夹中 DSH 管理的指令段及配套脚本。标记内的自定义文字会被下列内容替换，标记外的文字保留。',
     studyExternalEmpty: '暂无外部工作区。导入文件夹后，会在里面安装学习预设。',
     studyExternalPath: '文件夹路径',
     studyExternalChoose: '选择文件夹',
@@ -171,7 +195,7 @@ const DICTS = {
     habitStreak: '连续',
     habitDays: '天',
     habitAvg: '平均',
-    habitRate: '完成率',
+    habitRate: '有记录的达标率',
     habitEmpty: '还没有学习记录，打开学习页即可开始计时',
     habitSegments: '{n} 段',
     timePlanTitle: '本周学习时间规划',
@@ -196,6 +220,7 @@ const DICTS = {
     studyUpcoming: '未来安排',
     studyNoPlan: '还没有安排',
     studyMinuteUnit: ' 分钟',
+    studySecondUnit: ' 秒',
     studyDone: '已完成',
     studyTodayPlan: '今日计划',
     studyTodayTasks: '今日学习任务',
@@ -549,6 +574,7 @@ const DICTS = {
     studyGrading_lenient: "Lenient · mark correct",
     notifyStudy: "Study task starting",
     habitSessions: "By study conversation",
+    habitTimingScope: 'Time is tracked in foreground study conversations and pauses after 5 minutes of inactivity.',
     habitHourly: "Usual study hours",
     habitCompletion: "Completion in the past 14 days",
     habitStudyDone: "Study goal days achieved",
@@ -573,6 +599,9 @@ const DICTS = {
     calendarLifeAdvice: "Life tips",
     calendarAdviceUpdated: "Updated",
     calendarRefreshing: "Refreshing calendar information…",
+    calendarWeatherLoading: 'Getting the weather…',
+    calendarWeatherRetry: 'Weather will retry automatically.',
+    calendarWeatherManual: 'Refresh the weather from location settings.',
     calendarAdvicePending: "Refresh to get tips based on weather and your plan.",
     calendarAdviceTask: "Set aside an uninterrupted block for “{n}” first.",
     calendarAdviceOverdue: "{n} tasks are overdue. Decide which to do today and which to reschedule.",
@@ -627,7 +656,8 @@ const DICTS = {
     exportData: 'Export JSON',
     importData: 'Import JSON',
     exported: 'Exported',
-    imported: 'Imported: {a} added, {u} replaced',
+    imported: 'Import complete. {a} tasks added, {u} tasks updated, {r} study and habit records restored.',
+    backupScopeHint: 'Backups include plans, study records, mistakes, shelf entries, habits and skins. Copy workspace knowledge databases and source files separately. New-format imports keep existing local records.',
     invalidWindows: 'Window format must look like 10:00-13:00,19:00-02:00',
     typeLabel: 'Task type',
     typeNone: 'Unclassified',
@@ -644,13 +674,32 @@ const DICTS = {
     studyTabToday: 'Today',
     studyTipTitle: "Today's advice",
     studyTabPlan: 'Plan',
+    studyGroups: 'Study groups',
+    studyGroupCreate: 'New study group',
+    studyGroupAdd: 'Add an existing study task',
+    studyGroupChooseToday: 'Choose today’s courses',
+    studyGroupUnplanned: 'No courses selected today',
+    studyGroupDshOnly: 'DSH only',
+    studyGroupSharedCourse: 'Shared via group',
+    studyGroupExternalManagement: 'Allow separate management by an external agent',
+    studyGroupReturnToParent: 'Return to parent management',
+    studyGroupMigration: 'Pause agents working on this course first. The course moves into the parent folder and the original folder is kept as a backup.',
     studyTabShelf: 'Shelf',
     studyTabMistakes: 'Mistakes',
     studyTabHabit: 'Habits',
     studyTabExternal: 'External workspaces',
     studyExternalLabel: 'External study',
     studyExternalImport: 'Import folder',
+    studyExternalImportTask: 'Import as',
+    studyExternalShare: 'Share an existing study task',
+    studyExternalShared: 'Shared with DSH and external agents',
+    studyExternalPickExisting: 'Select an existing task',
+    studyExternalShareTaskNote: 'Install the study tools in the original folder and keep its task, progress, and knowledge base. Individual courses can be shared separately.',
+    studyExternalShareGroupNote: 'Use the group and its courses from the parent folder. Courses remain in the original group.',
+    studyGroupSection: 'Study group',
     studyExternalSync: 'Sync now',
+    studyExternalRefreshPreset: 'Update study preset',
+    studyExternalRefreshNotice: 'Update the DSH instruction blocks and helper scripts in this folder. The text below replaces any edits inside the markers. Text outside them is preserved.',
     studyExternalEmpty: 'Import a folder to install the study preset.',
     studyExternalPath: 'Folder path',
     studyExternalChoose: 'Choose folder',
@@ -676,7 +725,7 @@ const DICTS = {
     habitStreak: 'Streak',
     habitDays: 'days',
     habitAvg: 'Average',
-    habitRate: 'Completion',
+    habitRate: 'Recorded goal completion',
     habitEmpty: 'No study time recorded yet — keep this page open to start counting',
     habitSegments: '{n} segments',
     timePlanTitle: 'This week’s study time',
@@ -701,6 +750,7 @@ const DICTS = {
     studyUpcoming: 'Upcoming',
     studyNoPlan: 'Nothing scheduled yet',
     studyMinuteUnit: ' min',
+    studySecondUnit: ' sec',
     studyDone: 'done',
     studyTodayPlan: "Today's plan",
     studyTodayTasks: "Today's study tasks",
@@ -1473,6 +1523,15 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-study-section-head h3{overflow-wrap:anywhere;}
 .lp-study-section-count{display:inline-grid;place-items:center;min-width:1.9em;padding:2px 5px;border-radius:var(--lp-r-sm);background:color-mix(in srgb,var(--lp-accent,var(--dsw-alias-brand-primary)) 9%,transparent);color:var(--dsw-alias-label-secondary);font:500 var(--lp-meta-fs,13px)/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;}
 .lp-study-lane-meta{min-height:1lh;}
+.lp-study-branch{margin-block:4px;}
+.lp-study-branch-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;}
+.lp-study-branch-toggle{display:flex;align-items:center;gap:8px;min-width:0;text-align:left;}
+.lp-study-branch-toggle .lp-title{overflow-wrap:anywhere;white-space:normal;}
+.lp-study-branch-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:4px 6px;}
+.lp-study-branch-head .lp-study-branch-actions{opacity:0;}
+.lp-study-branch-head:hover .lp-study-branch-actions,.lp-study-branch-head:focus-within .lp-study-branch-actions{opacity:1;}
+@media(hover:none){.lp-study-branch-head .lp-study-branch-actions{opacity:1;}}
+.lp-study-branch-children{margin-inline-start:14px;}
 .lp-study-lane-spacer{display:none;}
 @container (min-width: 700px){
   .lp-study-lane-spacer{display:var(--lp-study-plan-spacer,block);}
@@ -2589,6 +2648,28 @@ function kindLabel(t) {
   return t('kindTask');
 }
 
+// Keep data shared by several panels current while the user can see it.
+function useVisibleRefresh(load, interval, enabled = true, loadOnMount = false) {
+  const latest = React.useRef(load);
+  latest.current = load;
+  React.useEffect(() => {
+    if (!enabled || typeof document === 'undefined') return undefined;
+    let active = true;
+    const refresh = () => {
+      if (document.visibilityState !== 'hidden') latest.current(() => active);
+    };
+    if (loadOnMount) latest.current(() => active);
+    else refresh();
+    const timer = setInterval(refresh, interval);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [enabled, interval, loadOnMount]);
+}
+
 /** "10:00-13:00,19:00-02:00" → ranges, or null when the text is malformed. */
 function parseWindowsText(text) {
   const parts = String(text || '')
@@ -3138,15 +3219,15 @@ const startBackgroundReminders = (t) => {
 
 // ---- api.js ----
 // api.js — generated from the original single-file client; edit here, then run node build-client.mjs.
-// Requests are retried on transport and 5xx failures, de-duplicated per GET and
-// bounded in time so a hung socket can never freeze a panel.
+// Reads can retry after a transport failure. A write may already have committed
+// when its response is lost, so a new write requires an explicit user action.
 const API_TIMEOUT_MS = 15000;
 const API_INFLIGHT = new Map();
 
 function api(method, body, { fresh = false, timeout = API_TIMEOUT_MS, retries = 2 } = {}) {
   const key = body === undefined && !fresh ? `GET ${method}` : '';
   if (key && API_INFLIGHT.has(key)) return API_INFLIGHT.get(key);
-  const request = apiRequest(method, body, retries, timeout);
+  const request = apiRequest(method, body, body === undefined ? retries : 0, timeout);
   if (key) {
     API_INFLIGHT.set(key, request);
     request.then(
@@ -3956,6 +4037,103 @@ if (typeof document !== 'undefined' && !document.getElementById('life-planner-di
   document.head.appendChild(sheet);
 }
 
+// ---- study-activity.js ----
+const STUDY_ACTIVITY_SAMPLE = 15000;
+const STUDY_ACTIVITY_IDLE = 300000;
+const STUDY_ACTIVITY_MAX_SPAN = 45000;
+const studyActivityReports = new Map();
+let lastStudyView;
+
+function createStudyClock({ now, visible, report, lastActivity = now() }) {
+  let start = null;
+  const sample = (stop = false) => {
+    const at = now();
+    const idleAt = lastActivity + STUDY_ACTIVITY_IDLE;
+    if (start !== null && at - start <= STUDY_ACTIVITY_MAX_SPAN) {
+      const end = Math.min(at, idleAt);
+      if (end > start) report(start, end);
+    }
+    start = !stop && visible() && at < idleAt ? at : null;
+  };
+  return {
+    sample,
+    activity() {
+      const at = now();
+      const resume = start === null || at >= lastActivity + STUDY_ACTIVITY_IDLE || at - start > STUDY_ACTIVITY_MAX_SPAN;
+      if (resume) sample(true);
+      lastActivity = at;
+      if (resume) sample();
+    },
+    stop() { sample(true); return lastActivity; },
+  };
+}
+
+async function sendStudyActivity(sessionId, state) {
+  if (state.sending || state.retry) return;
+  state.spans = state.spans.filter((span) => span.from >= Date.now() - STUDY_ACTIVITY_IDLE);
+  if (state.spans.length === 0) { studyActivityReports.delete(sessionId); return; }
+  state.sending = true;
+  const spans = state.spans.slice(0, 32);
+  try {
+    const response = await fetch(new URL('life-planner/api/habit.beat', document.baseURI), {
+      method: 'POST', keepalive: true, signal: AbortSignal.timeout(10000),
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, spans }),
+    });
+    if (response.ok || [400, 403].includes(response.status)) state.spans.splice(0, spans.length);
+    else throw new Error('Study activity report could not be sent');
+  } catch {
+    state.retry = setTimeout(() => {
+      state.retry = null;
+      sendStudyActivity(sessionId, state);
+    }, 5000);
+  } finally {
+    state.sending = false;
+  }
+  if (!state.retry) sendStudyActivity(sessionId, state);
+}
+
+function queueStudyActivity(sessionId, from, to) {
+  const state = studyActivityReports.get(sessionId) || { spans: [], sending: false, retry: null };
+  state.spans.push({ from, to });
+  studyActivityReports.set(sessionId, state);
+  sendStudyActivity(sessionId, state);
+}
+
+function watchStudyActivity(sessionId, element) {
+  const now = Date.now();
+  const clock = createStudyClock({
+    now: Date.now,
+    lastActivity: lastStudyView?.sessionId === sessionId && now - lastStudyView.at < 1000 ? lastStudyView.activity : now,
+    visible: () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return false;
+      const view = element();
+      return Boolean(view?.checkVisibility?.({ visibilityProperty: true }) ?? view?.getClientRects().length);
+    },
+    report: (from, to) => queueStudyActivity(sessionId, from, to),
+  });
+  const activity = () => clock.activity();
+  const stop = () => clock.stop();
+  const onVisibility = () => document.visibilityState === 'visible' ? activity() : stop();
+  const events = ['pointerdown', 'keydown', 'wheel', 'input'];
+  for (const event of events) document.addEventListener(event, activity, { passive: true });
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('focus', activity);
+  window.addEventListener('blur', stop);
+  window.addEventListener('pagehide', stop);
+  const timer = setInterval(() => clock.sample(), STUDY_ACTIVITY_SAMPLE);
+  clock.sample();
+  return () => {
+    clearInterval(timer);
+    for (const event of events) document.removeEventListener(event, activity);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('focus', activity);
+    window.removeEventListener('blur', stop);
+    window.removeEventListener('pagehide', stop);
+    lastStudyView = { sessionId, at: Date.now(), activity: clock.stop() };
+  };
+}
+
 // ---- tree-skin.js ----
 const TREE_CSS = `
 .lp-page .lp-tree-page {
@@ -4736,6 +4914,8 @@ function CalendarToday({ t, data, date, lunar, onSettings }) {
   const [icon, condition] = weatherAppearance(weather?.wmoCode);
   const temperature = Number.isFinite(weather?.minC) && Number.isFinite(weather?.maxC)
     ? `${Math.round(weather.minC)}–${Math.round(weather.maxC)} °C` : '';
+  const weatherPending = !data || data.weatherUpdating;
+  const weatherState = weather ? condition : weatherPending ? 'calendarWeatherLoading' : condition;
   const format = (key, value) => t(key).replace('{n}', String(value));
   const details = [
     [t('calendarTemperature'), temperature],
@@ -4766,8 +4946,10 @@ function CalendarToday({ t, data, date, lunar, onSettings }) {
     data?.holiday?.name ? h('div', { className: 'lp-meta' }, data.holiday.name) : null,
     h('div', { className: 'lp-weather-heading' },
       h('span', { className: 'lp-weather-icon', 'aria-hidden': true }, icon),
-      h('div', null, h('strong', null, t(condition)), h('div', { className: 'lp-meta' }, data?.region || t('calendarRegionUnknown'))),
+      h('div', null, h('strong', null, t(weatherState)), h('div', { className: 'lp-meta' }, data?.region || t('calendarRegionUnknown'))),
       h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => { popup.hide(); onSettings(); } }, t('tipRegion'))),
+    !weather && !weatherPending ? h('div', { className: 'lp-meta', role: 'status' },
+      t(data.weatherAutomatic ? 'calendarWeatherRetry' : 'calendarWeatherManual')) : null,
     details.length ? h('dl', { className: 'lp-weather-details' }, details.map(([label, value]) =>
       h('div', { key: label }, h('dt', null, label), h('dd', null, value)))) : null,
     h('div', { className: 'lp-weather-advice' },
@@ -4901,7 +5083,7 @@ function CalendarView(props) {
       if (!stopped && requested === generation) {
         if (next) setTodayInfo(next);
         setToday((previous) => dayKey(previous) === dayKey(new Date()) ? previous : new Date());
-        timer = setTimeout(refresh, next?.updating ? 2500 : 30000);
+        timer = setTimeout(refresh, !next || next.weatherUpdating || next.updating ? 2500 : 30000);
       }
     };
     refresh();
@@ -6191,7 +6373,10 @@ function SettingsModal(props) {
   const t = props.t;
   const [form, setForm] = React.useState(props.settings || {});
   React.useEffect(() => {
-    if (props.settings) setForm(props.settings);
+    if (!props.settings) return;
+    setForm(props.settings);
+    setTypes(props.settings.taskTypes || []);
+    setTags(props.settings.tags || []);
   }, [props.settings]);
   const [appearance, setAppearance] = React.useState(() => currentAppearance());
   const [page, setPage] = React.useState(props.initialPage || 'tags');
@@ -6348,14 +6533,14 @@ function SettingsModal(props) {
       const number = Number(form[key]);
       if (form[key] === '' || !Number.isInteger(number) || number < min || number > max) {
         setError(t('settingsNumberRange').replace('{min}', min).replace('{max}', max));
-        setPage('notify');
+        setPage(['archiveAfterDays', 'deleteAfterDays'].includes(key) ? 'general' : 'notify');
         return;
       }
     }
     const changed = (keys) => keys.some((key) => String(form[key]) !== String(previous[key]));
     if (changed(['archiveAfterDays', 'deleteAfterDays']) && Number(form.deleteAfterDays) < Number(form.archiveAfterDays)) {
       setError(t('settingsRetentionOrder'));
-      setPage('notify');
+      setPage('general');
       return;
     }
     if (changed(['nonUrgentQuotaPerWindow', 'maxRemindersPerWindow']) &&
@@ -6467,7 +6652,10 @@ function SettingsModal(props) {
   };
 
   const doExport = () => {
-    api('export')
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    flushAppearanceSave().then(() => api('export', undefined, { timeout: 60000 }))
       .then((data) => {
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -6480,13 +6668,16 @@ function SettingsModal(props) {
         URL.revokeObjectURL(url);
         setFeedback(t('exported'));
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setBusy(false));
   };
 
   const doImport = (event) => {
     const file = event.target.files && event.target.files[0];
     event.target.value = '';
-    if (!file) return;
+    if (!file || busy) return;
+    setBusy(true);
+    setError('');
     file
       .text()
       .then((text) => {
@@ -6496,13 +6687,23 @@ function SettingsModal(props) {
         } catch {
           throw new Error('JSON parse failed');
         }
-        return api('import', { payload });
+        return flushAppearanceSave().then(() => api('import', { payload }, { timeout: 60000 }));
       })
-      .then((result) => {
-        setFeedback(t('imported').replace('{a}', String(result.added)).replace('{u}', String(result.updated)));
-        if (props.onImported) props.onImported();
+      .then(async (result) => {
+        setFeedback(t('imported').replace('{a}', String(result.added)).replace('{u}', String(result.updated)).replace('{r}', String(result.restored || 0)));
+        const appearanceSync = Promise.all([api('ui', undefined, { fresh: true }), api('background.info', undefined, { fresh: true })])
+          .then(([ui, backgrounds]) => {
+            setHostUi(ui);
+            setLegacyBackgroundAssets(backgrounds.assets || {});
+            restoreHostSkin(ui.activeSkin, ui.skinChoice);
+            const restoredAppearance = loadAppearance();
+            applyAppearance(restoredAppearance, { persist: false });
+            return hydrateBackgrounds(restoredAppearance);
+          });
+        await Promise.all([appearanceSync, props.onImported?.(result)]);
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setBusy(false));
   };
 
   const pickBackground = (area) => (event) => {
@@ -6843,14 +7044,14 @@ function SettingsModal(props) {
         h(
           'div',
           { className: 'lp-toolbar' },
-          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: doExport }, t('exportData')),
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: doExport }, t('exportData')),
           h(
             'button',
-            { className: 'lp-btn-ghost', type: 'button', onClick: () => fileRef.current && fileRef.current.click() },
+            { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: () => fileRef.current && fileRef.current.click() },
             t('importData'),
           ),
           h('input', { ref: fileRef, type: 'file', accept: 'application/json', style: { display: 'none' }, onChange: doImport }),
-        ), h('div', { className: 'lp-meta' }, t('generalHint')),
+        ), h('div', { className: 'lp-meta' }, t('backupScopeHint')), h('div', { className: 'lp-meta' }, t('generalHint')),
       ),
     );
 
@@ -7064,7 +7265,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.44`,
+      title: `${t('settings')} · v0.9.45`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -7718,9 +7919,12 @@ function Panel(props) {
             window.dispatchEvent(new Event('lp-calendar-context-change'));
             setSettingsOpen(false);
           },
-          onImported: () => {
-            setSettingsOpen(false);
-            reload();
+          onImported: async ({ planApplied }) => {
+            const [data, updated] = await Promise.all([reloadData(), api('settings', undefined, { fresh: true })]);
+            if (planApplied) setPlanText(data.plan.bodyMarkdown || '');
+            setSettings(updated);
+            writePlannerCache({ settings: updated });
+            window.dispatchEvent(new Event('lp-calendar-context-change'));
           },
         })
       : null,
@@ -7761,57 +7965,33 @@ function SessionSwitch(props) {
   const sessionId = props.sessionId;
   const [enabled, setEnabled] = React.useState(false);
   const [trackedSession, setTrackedSession] = React.useState('');
+  const button = React.useRef(null);
 
   React.useEffect(() => {
     if (!sessionId) return undefined;
     let alive = true;
-    api('session?sessionId=' + encodeURIComponent(sessionId))
+    let timer;
+    let remaining = 12;
+    const recheck = () => { if (alive && remaining-- > 0) timer = setTimeout(read, 3000); };
+    const read = () => api('session?sessionId=' + encodeURIComponent(sessionId), undefined, { timeout: 5000, retries: 0 })
       .then((data) => {
         if (alive) {
           setEnabled(Boolean(data.enabled));
           setTrackedSession(data.studyTracking ? sessionId : '');
+          if (data.studyTrackingPending) recheck();
         }
       })
-      .catch(() => {});
+      .catch(recheck);
+    read();
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, [sessionId]);
 
   React.useEffect(() => {
     if (!sessionId || trackedSession !== sessionId) return undefined;
-    const tracker = globalThis.crypto.randomUUID();
-    let lastActivity = Date.now();
-    let running = false;
-    const post = (active) => {
-      if (!active && !running) return;
-      running = active;
-      fetch(new URL('life-planner/api/habit.beat', document.baseURI), {
-        method: 'POST', keepalive: true,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId, tracker, active }),
-      }).catch(() => {});
-    };
-    const tick = () => post(document.visibilityState === 'visible' && document.hasFocus() && Date.now() - lastActivity < 300000);
-    const activity = () => { lastActivity = Date.now(); if (!running) tick(); };
-    const stop = () => post(false);
-    const events = ['pointerdown', 'keydown', 'wheel'];
-    for (const event of events) document.addEventListener(event, activity, { passive: true });
-    document.addEventListener('visibilitychange', tick);
-    window.addEventListener('focus', activity);
-    window.addEventListener('blur', stop);
-    window.addEventListener('pagehide', stop);
-    const timer = setInterval(tick, 20000);
-    tick();
-    return () => {
-      clearInterval(timer);
-      for (const event of events) document.removeEventListener(event, activity);
-      document.removeEventListener('visibilitychange', tick);
-      window.removeEventListener('focus', activity);
-      window.removeEventListener('blur', stop);
-      window.removeEventListener('pagehide', stop);
-      stop();
-    };
+    return watchStudyActivity(sessionId, () => button.current);
   }, [sessionId, trackedSession]);
 
   const flip = () => {
@@ -7824,6 +8004,7 @@ function SessionSwitch(props) {
     'button',
     {
       className: 'lp-switch',
+      ref: button,
       type: 'button',
       role: 'switch',
       'aria-checked': String(enabled),
@@ -7841,6 +8022,7 @@ function SessionSwitch(props) {
 function ExternalStudyTab({ t, onReload }) {
   const [folders, setFolders] = React.useState(null);
   const [tasks, setTasks] = React.useState([]);
+  const [groups, setGroups] = React.useState([]);
   const [form, setForm] = React.useState(null);
   const [preview, setPreview] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
@@ -7848,9 +8030,13 @@ function ExternalStudyTab({ t, onReload }) {
   const longRequest = { timeout: 130000, retries: 0 };
   const fail = (reason) => setError(reason.message);
   const load = () => api('external-studies').then(setFolders).catch(fail);
+  const loadTargets = () => Promise.all([
+    api('study-tasks', undefined, { fresh: true }).then(setTasks),
+    api('study-groups', undefined, { fresh: true }).then(setGroups),
+  ]).catch(fail);
   React.useEffect(() => {
     load();
-    api('study-tasks').then(setTasks).catch(fail);
+    loadTargets();
     const timer = setInterval(load, 15000);
     return () => clearInterval(timer);
   }, []);
@@ -7875,7 +8061,7 @@ function ExternalStudyTab({ t, onReload }) {
     setPreview(null);
     load();
     onReload();
-    return api('study-tasks', undefined, { fresh: true }).then(setTasks);
+    return loadTargets();
   };
   const attach = (details) =>
     api('external-study.attach', { ...form, revision: details.revision, append: details.needsApproval }, longRequest).then(afterChange);
@@ -7884,7 +8070,14 @@ function ExternalStudyTab({ t, onReload }) {
       await api('external-study.relocate', { id: form.folder.id, path: form.path });
       return afterChange();
     }
-    if (preview) return attach(preview);
+    if (preview) {
+      try {
+        return await attach(preview);
+      } catch (error) {
+        if (form.refreshId) setPreview(await api('external-study.preview', form));
+        throw error;
+      }
+    }
     const details = await api('external-study.preview', form);
     if (!details.needsApproval && !details.transfer) return attach(details);
     setPreview(details);
@@ -7896,7 +8089,18 @@ function ExternalStudyTab({ t, onReload }) {
     const opened = await api('external-study.open', { id: folder.id });
     if (!opened) throw new Error(t('studyExternalOpenFailed'));
   });
+  const refreshPreset = (folder) => perform(async () => {
+    const request = { path: folder.path, refreshId: folder.id, groupId: folder.groupId };
+    const details = await api('external-study.preview', request);
+    setForm(request);
+    setPreview(details);
+  });
   const displayUpdatedAt = (value) => value ? new Date(value).toLocaleString() : t('studyExternalWaiting');
+  const shareTarget = (value) => {
+    const group = groups.find((item) => item.id === value);
+    const task = tasks.find((item) => item.id === value);
+    update({ groupId: group?.id || '', taskId: task?.id || '', path: group?.root || task?.workspacePath || '' });
+  };
   const errorMessage = error ? h('p', { className: 'lp-err', role: 'alert' }, error) : null;
   return h('div', { className: 'lp-body lp-external-workspaces' },
     h('div', { className: 'lp-group' },
@@ -7906,6 +8110,9 @@ function ExternalStudyTab({ t, onReload }) {
           h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
             onClick: () => perform(() => api('external-study.sync', {}).then((next) => { setFolders(next); return onReload(); })),
           }, t('studyExternalSync')),
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
+            onClick: () => { setError(''); setForm({ path: '', taskId: '', groupId: '', share: true }); loadTargets(); },
+          }, t('studyExternalShare')),
           h('button', { className: 'lp-btn', type: 'button', disabled: busy,
             onClick: () => { setError(''); setForm({ path: '', title: '', taskId: '', template: 'list' }); },
           }, t('studyExternalImport')),
@@ -7917,47 +8124,67 @@ function ExternalStudyTab({ t, onReload }) {
             h('div', { className: 'lp-external-info' },
               h('strong', null, folder.title),
               h('div', { className: 'lp-meta lp-external-path', title: folder.path }, folder.path),
-              h('div', { className: 'lp-meta' }, [folder.agent || t('studyExternalAgentPending'),
-                folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)].join(' · ')),
+              h('div', { className: 'lp-meta' }, (folder.groupId
+                ? [t('studyGroupSection'), folder.missing ? t('studyExternalMissing') : t('studyExternalShared')]
+                : [folder.shared ? t('studyExternalShared') : folder.agent || t('studyExternalAgentPending'),
+                  folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)]).join(' · ')),
               folder.error && !folder.missing ? h('div', { className: 'lp-err' }, folder.error) : null,
             ),
             h('div', { className: 'lp-external-actions' },
-              folder.missing
+              folder.missing && (folder.parentGroupId || folder.groupId) ? null : folder.missing
                 ? h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                   onClick: () => { setError(''); setForm({ folder, path: '' }); },
                 }, t('studyExternalRelocate'))
                 : h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: () => open(folder) }, t('studyExternalOpen')),
+              !folder.missing && h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => refreshPreset(folder) }, t('studyExternalRefreshPreset')),
               h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                 onClick: () => {
                   if (window.confirm(t('studyExternalDetachConfirm'))) {
-                    perform(() => api('external-study.detach', { id: folder.id }).then(afterChange));
+                    perform(() => (folder.parentGroupId
+                      ? api('study-group.management', { id: folder.parentGroupId, taskId: folder.taskId, externalManagement: false })
+                      : api('external-study.detach', { id: folder.id, groupId: folder.groupId })).then(afterChange));
                   }
                 },
-              }, t('studyExternalDetach')),
+              }, t(folder.parentGroupId ? 'studyGroupReturnToParent' : 'studyExternalDetach')),
             ),
           )),
     ),
-    form ? h(Modal, { title: t(form.folder ? 'studyExternalRelocate' : 'studyExternalImport'), onClose: close },
+    form ? h(Modal, { title: t(form.refreshId ? 'studyExternalRefreshPreset' : form.folder ? 'studyExternalRelocate' : form.share ? 'studyExternalShare' : 'studyExternalImport'), onClose: close },
       preview ? h('div', { className: 'lp-field' },
         h('strong', null, preview.taskTitle || preview.root),
         preview.transfer ? h('p', { className: 'lp-meta' }, t('studyExternalCopyNotice')) : null,
         preview.needsApproval ? h('div', null,
-          h('p', { className: 'lp-meta' }, t('studyExternalAppendNotice')),
+          h('p', { className: 'lp-meta' }, t(form.refreshId ? 'studyExternalRefreshNotice' : 'studyExternalAppendNotice')),
           h('pre', { className: 'lp-external-preview', tabIndex: 0 }, preview.preview),
         ) : null,
       ) : h('div', { className: 'lp-field' },
+        form.share ? dialogSelect(t('studyExternalTask'), {
+          value: form.groupId || form.taskId,
+          onChange: shareTarget,
+          disabled: busy,
+          options: [
+            { value: '', label: t('studyExternalPickExisting') },
+            ...groups.map((group) => ({ value: group.id, label: group.title + ' · ' + t('studyGroupSection') })),
+            ...tasks.map((task) => {
+              const parent = groups.find((group) => group.id === task.parentGroupId);
+              return { value: task.id, label: parent ? parent.title + ' / ' + task.title : task.title };
+            }),
+          ],
+        }) : null,
+        form.share ? h('p', { className: 'lp-meta' }, t(form.groupId ? 'studyExternalShareGroupNote' : 'studyExternalShareTaskNote')) : null,
         h('div', { className: 'lp-external-path-field' },
-          dialogField(t('studyExternalPath'), { value: form.path, onChange: (event) => update({ path: event.target.value }), disabled: busy }),
-          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: choose, disabled: busy }, t('studyExternalChoose')),
+          dialogField(t('studyExternalPath'), { value: form.path, onChange: (event) => update({ path: event.target.value }), disabled: busy, readOnly: Boolean(form.share) }),
+          !form.share && h('button', { className: 'lp-btn-ghost', type: 'button', onClick: choose, disabled: busy }, t('studyExternalChoose')),
         ),
-        form.folder ? null : dialogSelect(t('studyExternalTask'), {
+        !form.folder && !form.share ? dialogSelect(t('studyExternalImportTask'), {
           value: form.taskId,
           onChange: (taskId) => update({ taskId }),
           disabled: busy,
           options: [{ value: '', label: t('studyTaskNew') }, ...tasks.filter((task) => !task.externalWorkspaceId)
             .map((task) => ({ value: task.id, label: task.title }))],
-        }),
-        form.folder || form.taskId ? null : h('div', { className: 'lp-dialog-grid' },
+        }) : null,
+        form.folder || form.share || form.taskId ? null : h('div', { className: 'lp-dialog-grid' },
           dialogField(t('studyTaskTitle'), { value: form.title, onChange: (event) => update({ title: event.target.value }),
             placeholder: t('studyExternalDefaultTitle'), disabled: busy }),
           dialogSelect(t('studyTaskTemplate'), {
@@ -7969,9 +8196,10 @@ function ExternalStudyTab({ t, onReload }) {
       errorMessage,
       h(DialogActions, null,
         h('button', { className: 'lp-btn-ghost', type: 'button', onClick: close, disabled: busy }, t('cancel')),
-        preview ? h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => { setPreview(null); setError(''); }, disabled: busy }, t('studyExternalBack')) : null,
+      preview && !form.refreshId ? h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => { setPreview(null); setError(''); }, disabled: busy }, t('studyExternalBack')) : null,
         h('button', { className: 'lp-btn', type: 'button', onClick: submit, disabled: busy || !form.path.trim() },
-          t(busy ? 'loading' : form.folder ? 'save' : preview ? 'studyExternalConfirm' : 'studyExternalImport')),
+          t(busy ? 'loading' : form.refreshId ? 'studyExternalRefreshPreset' : form.folder ? 'save'
+            : form.share ? 'studyExternalShare' : preview ? 'studyExternalConfirm' : 'studyExternalImport')),
       ),
     ) : null,
   );
@@ -7986,20 +8214,26 @@ function StudyHabitTab(props) {
   const [week, setWeek] = React.useState(null);
   const [error, setError] = React.useState('');
 
-  React.useEffect(() => {
+  useVisibleRefresh((active) => {
     api('study-time')
-      .then(setWeek)
-      .catch((err) => setError(err.message));
-  }, []);
+      .then((data) => { if (active()) { setWeek(data); setError(''); } })
+      .catch((err) => { if (active()) setError(err.message); });
+  }, 30000);
 
   const labels = weekdayLabels(t);
-  const max = Math.max(30, ...data.days.map((day) => Number(day.minutes) || 0));
+  const daySeconds = (day) => Number(day.seconds ?? day.minutes * 60) || 0;
+  const max = Math.max(30 * 60, ...data.days.map(daySeconds));
   const plannedTotal = week
     ? (week.days || []).reduce((sum, day) => sum + (Number(day.planned) || 0), 0)
     : 0;
   const popularHours = (data.hours || []).filter((hour) => hour.seconds > 0)
     .sort((a, b) => b.seconds - a.seconds).slice(0, 3);
-  const duration = (seconds) => seconds >= 60 ? Math.round(seconds / 60) + t('studyMinuteUnit') : '< 1' + t('studyMinuteUnit');
+  const duration = (seconds) => {
+    const whole = Math.max(0, Math.round(seconds) || 0);
+    const minutes = Math.floor(whole / 60);
+    const rest = whole % 60;
+    return minutes ? minutes + t('studyMinuteUnit') + (rest ? ' ' + rest + t('studySecondUnit') : '') : whole + t('studySecondUnit');
+  };
 
   return h(
     'div',
@@ -8008,7 +8242,7 @@ function StudyHabitTab(props) {
       'div',
       { className: 'lp-toolbar' },
       h('span', { className: 'lp-meta' }, `${t('habitStreak')} ${data.streak} ${t('habitDays')}`),
-      h('span', { className: 'lp-meta' }, `${t('habitAvg')} ${data.averageMinutes}${t('studyMinuteUnit')}`),
+      h('span', { className: 'lp-meta' }, `${t('habitAvg')} ${duration(data.averageSeconds ?? data.averageMinutes * 60)}`),
       h('span', { className: 'lp-meta' }, `${t('habitRate')} ${data.completionRate}%`),
     ),
     error ? h('div', { className: 'lp-err' }, error) : null,
@@ -8020,6 +8254,7 @@ function StudyHabitTab(props) {
       popularHours.length ? h('div', { className: 'lp-meta' }, t('habitHourly') + ' · ' + popularHours.map((slot) =>
         String(slot.hour).padStart(2, '0') + ':00 (' + duration(slot.seconds) + ')').join(' · ')) : null),
     h('div', { className: 'lp-section' }, t('habitSessions')),
+    (data.sessions || []).length ? h('div', { className: 'lp-meta' }, t('habitTimingScope')) : null,
     (data.sessions || []).length ? data.sessions.map((session, index) =>
       h('div', { key: session.id, className: 'lp-tree-row' },
         h('span', { className: 'lp-title' }, session.title || t('studyNav') + ' ' + (index + 1)),
@@ -8044,7 +8279,7 @@ function StudyHabitTab(props) {
                 { className: 'lp-week-value' },
                 day.planned === null ? '—' : `${day.planned}${t('studyMinuteUnit')}`,
               ),
-              h('div', { className: 'lp-meta' }, `${t('timePlanActual')} ${day.actual}`),
+              h('div', { className: 'lp-meta' }, `${t('timePlanActual')} ${duration(day.actualSeconds ?? day.actual * 60)}`),
             ),
           ),
         )
@@ -8063,10 +8298,10 @@ function StudyHabitTab(props) {
               { className: 'lp-fill', style: { display: 'flex', alignItems: 'center' } },
               h('span', {
                 className: 'lp-bar',
-                style: { width: `${Number.isFinite(day.minutes / max) ? Math.round((day.minutes / max) * 100) : 0}%` },
+                style: { width: `${Math.round(daySeconds(day) / max * 100)}%` },
               }),
             ),
-            h('span', { className: 'lp-meta' }, `${day.minutes}${t('studyMinuteUnit')}`),
+            h('span', { className: 'lp-meta' }, duration(daySeconds(day))),
             h(
               'span',
               { className: 'lp-meta' },
@@ -8423,7 +8658,8 @@ function TodayStudyProgress({ t, tasks }) {
     tasks.map((task) =>
       h('div', { key: task.id, className: 'lp-tree-row lp-today-study-task', 'data-done': String(done(task)) },
         h('span', { className: 'lp-title', title: task.title }, task.title,
-          task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' }, t('studyExternalLabel')) : null),
+          task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' },
+            t(task.shared ? 'studyExternalShared' : 'studyExternalLabel')) : null),
         h('div', { className: 'lp-today-study-targets lp-meta' },
           h('span', null, `${t('studyNewLabel')} ${task.answeredNew ?? 0}/${task.targetNew ?? task.dailyNew ?? 0}`),
           h('span', null, `${t('studyReviewLabel')} ${task.answeredReview ?? 0}/${task.targetReview ?? task.dailyReview ?? 0}`),
@@ -8505,7 +8741,8 @@ function StudyOverview(props) {
     h('div', { className: 'lp-study-today-grid' },
     h('section', { className: 'lp-card lp-study-today-primary' },
     h('div', { className: 'lp-card-title' }, t('studyTodayPlan')),
-    h(TodayStudyProgress, { t, tasks: todayTasks }),
+    h(TodayStudyProgress, { t, tasks: todayTasks.filter((task) => !task.parentGroupId) }),
+    h(StudyGroups, { t, tasks: studyTasks || [], onReload: reload, onError: setProgressError, overview: true }),
     todayPlan.length ? h(
       'div',
       { className: 'lp-toolbar' },
@@ -8607,11 +8844,109 @@ const TEMPLATE_OPTIONS = [
 const TEMPLATE_ALIASES = { 'word-bank': 'list', outline: 'tree', 'outline-bank': 'bank' };
 const normalizeTemplate = (value) => TEMPLATE_ALIASES[value] || value;
 
+function studyLaneNodes(tasks, groups, showEmptyGroups = false) {
+  const byMember = new Map(groups.flatMap((group) => group.tasks.map((task) => [task.id, group])));
+  const parents = new Map();
+  const nodes = [];
+  for (const task of tasks) {
+    const group = byMember.get(task.id);
+    if (!group) {
+      nodes.push({ task });
+      continue;
+    }
+    if (!parents.has(group.id)) {
+      const branch = { group, children: [] };
+      parents.set(group.id, branch);
+      nodes.push(branch);
+    }
+    parents.get(group.id).children.push(task);
+  }
+  if (showEmptyGroups) {
+    for (const group of groups) if (!group.tasks.length) nodes.push({ group, children: [] });
+  }
+  return nodes;
+}
+
+function StudyGroups({ t, tasks, onReload, onError, overview = false, renderPlan }) {
+  const [groups, setGroups] = React.useState([]);
+  const [form, setForm] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const load = (active = () => true) => api('study-groups', undefined, { fresh: true })
+    .then((rows) => { if (active()) setGroups(rows); })
+    .catch((error) => { if (active()) onError(error.message); });
+  useVisibleRefresh(load, 30000, true, true);
+  const save = (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const route = form.id ? form.taskId !== undefined ? 'attach' : 'today' : 'create';
+    setBusy(true);
+    api('study-group.' + route, form, { timeout: 300000 })
+      .then((next) => {
+        setForm(null);
+        setGroups((current) => current.some((row) => row.id === next.id)
+          ? current.map((row) => row.id === next.id ? next : row) : [...current, next]);
+        onReload();
+      })
+      .catch((error) => onError(error.message))
+      .finally(() => setBusy(false));
+  };
+  const assigned = new Set(groups.flatMap((group) => group.tasks.map((task) => task.id)));
+  const group = form?.id && groups.find((row) => row.id === form.id);
+  const options = tasks.filter((task) => !assigned.has(task.id) && !task.missing);
+  const attaching = form?.taskId !== undefined;
+  if (overview && !groups.length) return null;
+  const controls = {
+    create: () => setForm({ title: '', root: '' }),
+    add: (row) => setForm({ id: row.id, taskId: '', externalManagement: false }),
+    choose: (row) => setForm({ id: row.id, taskIds: row.selectedTaskIds }),
+    hasOptions: options.length > 0,
+  };
+  return h(React.Fragment, null, renderPlan ? renderPlan(groups, controls) : h('section', { className: 'lp-card lp-study-section' },
+    h('div', { className: 'lp-group-head' }, h('strong', null, t('studyGroups'))),
+    groups.map((row) => h('details', { key: row.id, className: 'lp-field' },
+      h('summary', null, row.title, ' · ', row.selectedTaskIds.length
+        ? row.completed + '/' + row.selectedTaskIds.length + ' ' + t('studyDone')
+        : t('studyGroupUnplanned')),
+      row.tasks.map((task) => h('div', { className: 'lp-tree-row', key: task.id },
+        h('span', { className: 'lp-title' }, task.title),
+        task.dshOnly && h('span', { className: 'lp-badge' }, t(row.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly')),
+        h('span', { className: 'lp-meta' }, task.doneToday ? t('studyDone') :
+          t('studyNewLabel') + ' ' + task.answeredNew + '/' + task.targetNew + ' · ' +
+          t('studyReviewLabel') + ' ' + task.answeredReview + '/' + task.targetReview)))))),
+    form ? h(Modal, { title: t(!form.id ? 'studyGroupCreate' : attaching ? 'studyGroupAdd' : 'studyGroupChooseToday'),
+      onClose: () => { if (!busy) setForm(null); } },
+      h('form', { onSubmit: save },
+        !form.id ? h('div', { className: 'lp-field' },
+          dialogField(t('studyTaskTitle'), { value: form.title, required: true, disabled: busy,
+            onChange: (event) => setForm({ ...form, title: event.target.value }) }),
+          dialogField(t('studyExternalPath'), { value: form.root, required: true, disabled: busy,
+            onChange: (event) => setForm({ ...form, root: event.target.value }) }))
+          : attaching ? h('div', { className: 'lp-field' },
+            h('p', { className: 'lp-meta' }, t('studyGroupMigration')),
+            dialogSelect(t('studyExternalTask'), { value: form.taskId, disabled: busy,
+              options: [{ value: '', label: '—' }, ...options.map((task) => ({ value: task.id, label: task.title }))],
+              onChange: (taskId) => setForm({ ...form, taskId }) }),
+            h('label', { className: 'lp-tree-row' },
+              h('input', { type: 'checkbox', checked: form.externalManagement, disabled: busy,
+                onChange: (event) => setForm({ ...form, externalManagement: event.target.checked }) }),
+              t('studyGroupExternalManagement')))
+          : group?.tasks.map((task) => h('label', { key: task.id, className: 'lp-tree-row' },
+            h('input', { type: 'checkbox', checked: form.taskIds.includes(task.id),
+              disabled: busy || ((task.scheduled || task.missing) && !form.taskIds.includes(task.id)),
+              onChange: (event) => setForm({ ...form, taskIds: event.target.checked ? [...form.taskIds, task.id] : form.taskIds.filter((id) => id !== task.id) }) }),
+            task.title)),
+        h(DialogActions, null,
+          h('button', { type: 'submit', className: 'lp-btn', disabled: busy || (attaching && !form.taskId) },
+            t(busy ? 'loading' : 'save'))))) : null,
+  );
+}
+
 function StudyPlanTab(props) {
   const t = props.t;
   const data = props.data || { subjects: [], topics: [], plan: [] };
   const [draft, setDraft] = React.useState('');
   const [collapsedSubjects, setCollapsedSubjects] = React.useState(new Set());
+  const [collapsedBranches, setCollapsedBranches] = React.useState(new Set());
   const [showSubjectAdd, setShowSubjectAdd] = React.useState(false);
   const drag = React.useRef(null);
   const [dropTarget, setDropTarget] = React.useState('');
@@ -8690,7 +9025,8 @@ function StudyPlanTab(props) {
   const openTask = (task) => {
     setEditingTask(task);
     setTaskForm({ title: task.title, workspacePath: task.workspacePath, template: normalizeTemplate(task.template),
-      grading: task.grading || 'neutral', subjectId: task.subjectId || '', dailyNew: task.dailyNew ?? 5, dailyReview: task.dailyReview ?? 10 });
+      grading: task.grading || 'neutral', subjectId: task.subjectId || '', dailyNew: task.dailyNew ?? 5, dailyReview: task.dailyReview ?? 10,
+      externalManagement: Boolean(task.parentGroupId && !task.dshOnly) });
     setTaskShelf((task.materials || []).map((one) => one.id));
   };
   const saveTask = () => {
@@ -8707,6 +9043,12 @@ function StudyPlanTab(props) {
       },
     })
       .then(() => api('studytask.materials', { id: editingTask.id, shelfIds: taskShelf }))
+      .then(() => {
+        if (editingTask.parentGroupId && taskForm.externalManagement !== !editingTask.dshOnly) {
+          return api('study-group.management', { id: editingTask.parentGroupId, taskId: editingTask.id,
+            externalManagement: taskForm.externalManagement });
+        }
+      })
       .then(() => {
         setEditingTask(null);
         return reloadTasks(true);
@@ -8806,7 +9148,7 @@ function StudyPlanTab(props) {
     onClick: (event) => { if (event.detail === 0) action(); },
   }, value);
 
-  const renderTask = (task) => {
+  const renderTask = (task, group) => {
     const state = taskState(task);
     const schedule = state === 'todo' ? (task.scheduledAt ?
       toLocalInput(task.scheduledAt).replace('T', ' ') : t('studyUnscheduledStart')) : null;
@@ -8823,7 +9165,9 @@ function StudyPlanTab(props) {
           schedule || (t('studyNewLabel') + ' ' + (task.answeredNew || 0) + '/' + (task.targetNew || 0) +
             ' · ' + t('studyReviewLabel') + ' ' + (task.answeredReview || 0) + '/' + (task.targetReview || 0)),
           task.missing ? h('span', { className: 'lp-badge' }, t('studyTaskMissing')) : null)),
-      task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' }, t('studyExternalLabel')) : null,
+      task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' },
+        t(task.dshOnly ? (group?.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly')
+          : task.shared ? 'studyExternalShared' : 'studyExternalLabel')) : null,
       h('span', { className: 'lp-actions lp-study-actions' },
         state === 'done' ? null : h('button', {
           className: 'lp-mini', type: 'button', title: t(state === 'todo' ? 'studySetStart' : 'studySchedule'),
@@ -8915,19 +9259,53 @@ function StudyPlanTab(props) {
           editTitle(task.title, () => openTask(task)),
           h('span', { className: 'lp-meta' }, t('col' + ({ todo: 'Todo', doing: 'Doing', done: 'Done' }[taskState(task)])))))) : null);
   };
+  const renderLane = (rows, groups, controls, lane, empty) => {
+    const nodes = studyLaneNodes(rows, groups, lane === 'active');
+    if (!nodes.length) return h('div', { className: 'lp-empty' }, empty);
+    return nodes.map(({ task, group, children }) => {
+      if (task) return renderTask(task);
+      const key = lane + ':' + group.id;
+      const open = !collapsedBranches.has(key);
+      return h('div', { key, className: 'lp-study-branch' },
+        h('div', { className: 'lp-tree-row lp-study-branch-head' },
+          h('button', { className: 'lp-btn-ghost lp-study-branch-toggle', type: 'button', 'aria-expanded': open,
+            onClick: () => setCollapsedBranches((current) => {
+              const next = new Set(current);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              return next;
+            }) },
+            h('span', { 'aria-hidden': true }, open ? '▾' : '▸'),
+            h('span', { className: 'lp-title' }, group.title),
+            h('span', { className: 'lp-meta' }, children.length)),
+          lane !== 'done' && h('div', { className: 'lp-study-branch-actions' },
+            h('button', { type: 'button', className: 'lp-btn-ghost', disabled: !controls.hasOptions,
+              onClick: () => controls.add(group) }, t('studyGroupAdd')),
+            h('button', { type: 'button', className: 'lp-btn-ghost',
+              onClick: () => controls.choose(group) }, t('studyGroupChooseToday')))),
+        open && children.length > 0 && h('div', { className: 'lp-children lp-study-branch-children' }, children.map((child) => renderTask(child, group))));
+    });
+  };
   return h(
     'div',
     { className: 'lp-body lp-study-planner' },
-    h('div', { className: 'lp-study-planner-grid' },
+    h(StudyGroups, { t, tasks, onReload: () => { reloadTasks(true); props.onReload(); }, onError: props.onError,
+      renderPlan: (groups, controls) => h(React.Fragment, null,
+        h('div', { className: 'lp-study-planner-grid' },
       h('section', { className: 'lp-card lp-study-section', ...dropZone('active') },
         sectionTitle(t('studyTaskList'), active.length,
-          h('button', { className: 'lp-btn', type: 'button', onClick: () => setShowNew(true) }, '+ ' + t('studyTaskAdd'))),
+          h('div', { className: 'lp-study-branch-actions' },
+            h('button', { className: 'lp-btn-ghost', type: 'button', onClick: controls.create }, '+ ' + t('studyGroupCreate')),
+            h('button', { className: 'lp-btn', type: 'button', onClick: () => setShowNew(true) }, '+ ' + t('studyTaskAdd')))),
         weekMinutes !== null ? h('div', { className: 'lp-meta lp-study-lane-meta' }, t('studyWeekPlan').replace('{n}', weekMinutes)) : null,
-        active.length ? active.map(renderTask) : h('div', { className: 'lp-empty' }, t('studyNoActive'))),
+        renderLane(active, groups, controls, 'active', t('studyNoActive'))),
       h('section', { className: 'lp-card lp-study-section', ...dropZone('future') },
         sectionTitle(t('studyUpcoming'), future.length),
         weekMinutes !== null ? h('div', { className: 'lp-meta lp-study-lane-meta lp-study-lane-spacer', 'aria-hidden': true }) : null,
-        future.length ? future.map(renderTask) : h('div', { className: 'lp-empty' }, t('studyDropFuture')))),
+        renderLane(future, groups, controls, 'future', t('studyDropFuture')))),
+        done.length ? h('details', { className: 'lp-study-section lp-card' },
+          h('summary', null, t('studyTaskDoneToday') + ' · ' + done.length), renderLane(done, groups, controls, 'done')) : null),
+    }),
     h('section', { className: 'lp-card lp-study-section' },
       sectionTitle(t('studySubjects'), data.subjects.length, h('button', {
         className: 'lp-btn-ghost', type: 'button', 'aria-expanded': showSubjectAdd,
@@ -8940,8 +9318,6 @@ function StudyPlanTab(props) {
         }),
         h('button', { className: 'lp-btn', type: 'submit' }, t('addButton'))) : null,
       data.subjects.length ? data.subjects.map(renderSubject) : h('div', { className: 'lp-empty' }, t('studyNoSubject'))),
-    done.length ? h('details', { className: 'lp-study-section lp-card' },
-      h('summary', null, t('studyTaskDoneToday') + ' · ' + done.length), done.map(renderTask)) : null,
     upcoming.length ? h('details', { className: 'lp-study-section lp-card' },
       h('summary', null, t('studyExistingPlans')),
       upcoming.map((entry) => h('label', { key: entry.id, className: 'lp-study-link' },
@@ -8973,7 +9349,7 @@ function StudyPlanTab(props) {
         value: taskForm.title,
         onChange: (event) => setTaskForm({ ...taskForm, title: event.target.value }),
       }),
-      dialogField(t(editingTask.externalWorkspaceId ? 'studyTabExternal' : 'studyTaskPath'), {
+      dialogField(t(editingTask.externalWorkspaceId && !editingTask.parentGroupId ? 'studyTabExternal' : 'studyTaskPath'), {
         value: taskForm.workspacePath,
         readOnly: Boolean(editingTask.externalWorkspaceId),
         onChange: (event) => setTaskForm({ ...taskForm, workspacePath: event.target.value }),
@@ -9002,6 +9378,10 @@ function StudyPlanTab(props) {
         }),
       ) : null,
       h(DialogDisclosure, { title: t('studyTaskLinks') },
+        editingTask.parentGroupId ? h('label', { className: 'lp-tree-row' },
+          h('input', { type: 'checkbox', checked: taskForm.externalManagement,
+            onChange: (event) => setTaskForm({ ...taskForm, externalManagement: event.target.checked }) }),
+          t('studyGroupExternalManagement')) : null,
         dialogSelect(t('studySubjects'), {
           value: taskForm.subjectId,
           onChange: (subjectId) => setTaskForm({ ...taskForm, subjectId }),
@@ -9308,54 +9688,26 @@ function StudyPanel(props) {
   const [habits, setHabits] = React.useState(null);
   const [error, setError] = React.useState('');
   const [loading, setLoading] = React.useState({ learning: true, shelf: true, mistakes: true, habits: true });
+  const reads = React.useRef({});
   const markLoaded = (key) => setLoading((state) => (state[key] ? { ...state, [key]: false } : state));
-  const loadHabits = () =>
-    api('habits')
-      .then((next) => {
-        setHabits(next);
-        markLoaded('habits');
-      })
-      .catch(() => markLoaded('habits'));
-  React.useEffect(() => {
-    loadHabits();
-    const timer = setInterval(loadHabits, 60000);
-    return () => clearInterval(timer);
-  }, []);
-  const loadLearning = () =>
-    api('learning')
-      .then((next) => {
-        setData(next);
-        markLoaded('learning');
-      })
-      .catch((err) => {
-        setError(err.message);
-        markLoaded('learning');
-      });
-  const loadShelf = () =>
-    api('shelf')
-      .then((next) => {
-        setShelf(next);
-        markLoaded('shelf');
-      })
-      .catch((err) => {
-        setError(err.message);
-        markLoaded('shelf');
-      });
-  const loadMistakes = () =>
-    api('mistakes')
-      .then((next) => {
-        setMistakes(next);
-        markLoaded('mistakes');
-      })
-      .catch((err) => {
-        setError(err.message);
-        markLoaded('mistakes');
-      });
-  React.useEffect(() => {
-    loadLearning();
-    loadShelf();
-    loadMistakes();
-  }, []);
+  const load = (key, setValue) => (active = () => true, fresh = false) => {
+    const generation = (reads.current[key] || 0) + 1;
+    reads.current[key] = generation;
+    const current = () => active() && generation === reads.current[key];
+    return api(key, undefined, { fresh })
+      .then((next) => { if (current()) setValue(next); })
+      .catch((err) => { if (current()) setError(err.message); })
+      .finally(() => { if (current()) markLoaded(key); });
+  };
+  const loadLearning = load('learning', setData);
+  const loadShelf = load('shelf', setShelf);
+  const loadMistakes = load('mistakes', setMistakes);
+  const loadHabits = load('habits', setHabits);
+  const reloadLearning = () => loadLearning(undefined, true);
+  useVisibleRefresh(loadLearning, 30000, tab === 'today' || tab === 'plan', true);
+  useVisibleRefresh(loadShelf, 30000, tab === 'shelf' || tab === 'plan');
+  useVisibleRefresh(loadMistakes, 30000, tab === 'mistakes');
+  useVisibleRefresh(loadHabits, 60000, tab === 'habits');
   const openShelf = (item) =>
     api('shelf.open', { id: item.id })
       .then((result) => {
@@ -9405,11 +9757,7 @@ function StudyPanel(props) {
               key: item.key,
               className: 'lp-tab',
               'data-active': String(tab === item.key),
-              onClick: () => {
-                setTab(item.key);
-                if (item.key === 'mistakes') loadMistakes();
-                if (item.key === 'today') loadLearning();
-              },
+              onClick: () => { setError(''); setTab(item.key); },
             },
             item.label,
           ),
@@ -9424,25 +9772,25 @@ function StudyPanel(props) {
     loading.learning && !data
       ? h('div', { className: 'lp-empty' }, t('loading'))
       : tab === 'today'
-        ? h(StudyOverview, { t, data, onReload: loadLearning, onOpenPlan: () => setTab('plan') })
+        ? h(StudyOverview, { t, data, onReload: reloadLearning, onOpenPlan: () => setTab('plan') })
         : null,
-    tab === 'plan' ? h(StudyPlanTab, { t, data, shelf, onReload: loadLearning, onError: setError }) : null,
+    tab === 'plan' ? h(StudyPlanTab, { t, data, shelf, onReload: reloadLearning, onError: setError }) : null,
     tab === 'shelf'
       ? loading.shelf && shelf.length === 0
         ? h('div', { className: 'lp-empty' }, t('loading'))
-        : h(ShelfTab, { t, items: shelf, onReload: loadShelf, onOpen: openShelf, onError: setError })
+        : h(ShelfTab, { t, items: shelf, onReload: () => loadShelf(undefined, true), onOpen: openShelf, onError: setError })
       : null,
     tab === 'mistakes'
       ? loading.mistakes && mistakes.length === 0
         ? h('div', { className: 'lp-empty' }, t('loading'))
-        : h(MistakeTab, { t, items: mistakes, onReload: loadMistakes, onError: setError })
+        : h(MistakeTab, { t, items: mistakes, onReload: () => loadMistakes(undefined, true), onError: setError })
       : null,
     tab === 'habits'
       ? loading.habits && !habits
         ? h('div', { className: 'lp-empty' }, t('loading'))
         : h(StudyHabitTab, { t, data: habits })
       : null,
-    tab === 'external' ? h(ExternalStudyTab, { t, onReload: loadLearning }) : null,
+    tab === 'external' ? h(ExternalStudyTab, { t, onReload: reloadLearning }) : null,
     settings ? h(SettingsModal, { t, settings, initialPage: 'appearance',
       onClose: () => setSettings(null), onSaved: () => setSettings(null) }) : null,
   );

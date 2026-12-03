@@ -46,8 +46,28 @@ export function readWorkspaceSettings(root) {
   return value
 }
 
+export function readGroupSettings(root) {
+  const file = entry(root, [KIT, 'group.json'], 'file', 512 * 1024)
+  if (!file) return null
+  const value = JSON.parse(readFileSync(file, 'utf8'))
+  if (value?.version !== WORKSPACE_VERSION || !WORKSPACE_ID.test(value.id) || !Array.isArray(value.tasks)) {
+    throw new Error('Unsupported external study group version')
+  }
+  return value
+}
+
 export function trimText(value, limit) {
   return typeof value === 'string' ? value.trim().slice(0, limit) : ''
+}
+
+export function validStudyDate(day) {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false
+  const at = new Date(day + 'T00:00:00Z')
+  return Number.isFinite(at.getTime()) && at.toISOString().slice(0, 10) === day
+}
+
+export function validWeekEntry(row) {
+  return validStudyDate(row?.day) && Number.isInteger(row.minutes) && row.minutes >= 0 && row.minutes <= 720
 }
 
 export function studyDayInZone(date, zone) {
@@ -70,10 +90,10 @@ export function sourceDetails(entries) {
       url: /^https?:\/\//i.test(url) ? url : '',
       file: trimText(value.file, 1000),
       pdfPage: Number.isSafeInteger(pdfPage) && pdfPage > 0 ? pdfPage : null,
-      bookPage: trimText(value.bookPage, 48),
+      bookPage: Number.isSafeInteger(value.bookPage) && value.bookPage > 0 ? String(value.bookPage) : trimText(value.bookPage, 48),
       section: trimText(value.section, 240),
     }
-  }).filter((value) => value.title || value.path || value.url || value.file || value.pdfPage || value.bookPage || value.section)
+  }).filter((value) => value.shelfId || value.title || value.path || value.url || value.file || value.pdfPage || value.bookPage || value.section)
 }
 
 export function knowledgeFile(root) {

@@ -9,54 +9,26 @@ function StudyPanel(props) {
   const [habits, setHabits] = React.useState(null);
   const [error, setError] = React.useState('');
   const [loading, setLoading] = React.useState({ learning: true, shelf: true, mistakes: true, habits: true });
+  const reads = React.useRef({});
   const markLoaded = (key) => setLoading((state) => (state[key] ? { ...state, [key]: false } : state));
-  const loadHabits = () =>
-    api('habits')
-      .then((next) => {
-        setHabits(next);
-        markLoaded('habits');
-      })
-      .catch(() => markLoaded('habits'));
-  React.useEffect(() => {
-    loadHabits();
-    const timer = setInterval(loadHabits, 60000);
-    return () => clearInterval(timer);
-  }, []);
-  const loadLearning = () =>
-    api('learning')
-      .then((next) => {
-        setData(next);
-        markLoaded('learning');
-      })
-      .catch((err) => {
-        setError(err.message);
-        markLoaded('learning');
-      });
-  const loadShelf = () =>
-    api('shelf')
-      .then((next) => {
-        setShelf(next);
-        markLoaded('shelf');
-      })
-      .catch((err) => {
-        setError(err.message);
-        markLoaded('shelf');
-      });
-  const loadMistakes = () =>
-    api('mistakes')
-      .then((next) => {
-        setMistakes(next);
-        markLoaded('mistakes');
-      })
-      .catch((err) => {
-        setError(err.message);
-        markLoaded('mistakes');
-      });
-  React.useEffect(() => {
-    loadLearning();
-    loadShelf();
-    loadMistakes();
-  }, []);
+  const load = (key, setValue) => (active = () => true, fresh = false) => {
+    const generation = (reads.current[key] || 0) + 1;
+    reads.current[key] = generation;
+    const current = () => active() && generation === reads.current[key];
+    return api(key, undefined, { fresh })
+      .then((next) => { if (current()) setValue(next); })
+      .catch((err) => { if (current()) setError(err.message); })
+      .finally(() => { if (current()) markLoaded(key); });
+  };
+  const loadLearning = load('learning', setData);
+  const loadShelf = load('shelf', setShelf);
+  const loadMistakes = load('mistakes', setMistakes);
+  const loadHabits = load('habits', setHabits);
+  const reloadLearning = () => loadLearning(undefined, true);
+  useVisibleRefresh(loadLearning, 30000, tab === 'today' || tab === 'plan', true);
+  useVisibleRefresh(loadShelf, 30000, tab === 'shelf' || tab === 'plan');
+  useVisibleRefresh(loadMistakes, 30000, tab === 'mistakes');
+  useVisibleRefresh(loadHabits, 60000, tab === 'habits');
   const openShelf = (item) =>
     api('shelf.open', { id: item.id })
       .then((result) => {
@@ -106,11 +78,7 @@ function StudyPanel(props) {
               key: item.key,
               className: 'lp-tab',
               'data-active': String(tab === item.key),
-              onClick: () => {
-                setTab(item.key);
-                if (item.key === 'mistakes') loadMistakes();
-                if (item.key === 'today') loadLearning();
-              },
+              onClick: () => { setError(''); setTab(item.key); },
             },
             item.label,
           ),
@@ -125,25 +93,25 @@ function StudyPanel(props) {
     loading.learning && !data
       ? h('div', { className: 'lp-empty' }, t('loading'))
       : tab === 'today'
-        ? h(StudyOverview, { t, data, onReload: loadLearning, onOpenPlan: () => setTab('plan') })
+        ? h(StudyOverview, { t, data, onReload: reloadLearning, onOpenPlan: () => setTab('plan') })
         : null,
-    tab === 'plan' ? h(StudyPlanTab, { t, data, shelf, onReload: loadLearning, onError: setError }) : null,
+    tab === 'plan' ? h(StudyPlanTab, { t, data, shelf, onReload: reloadLearning, onError: setError }) : null,
     tab === 'shelf'
       ? loading.shelf && shelf.length === 0
         ? h('div', { className: 'lp-empty' }, t('loading'))
-        : h(ShelfTab, { t, items: shelf, onReload: loadShelf, onOpen: openShelf, onError: setError })
+        : h(ShelfTab, { t, items: shelf, onReload: () => loadShelf(undefined, true), onOpen: openShelf, onError: setError })
       : null,
     tab === 'mistakes'
       ? loading.mistakes && mistakes.length === 0
         ? h('div', { className: 'lp-empty' }, t('loading'))
-        : h(MistakeTab, { t, items: mistakes, onReload: loadMistakes, onError: setError })
+        : h(MistakeTab, { t, items: mistakes, onReload: () => loadMistakes(undefined, true), onError: setError })
       : null,
     tab === 'habits'
       ? loading.habits && !habits
         ? h('div', { className: 'lp-empty' }, t('loading'))
         : h(StudyHabitTab, { t, data: habits })
       : null,
-    tab === 'external' ? h(ExternalStudyTab, { t, onReload: loadLearning }) : null,
+    tab === 'external' ? h(ExternalStudyTab, { t, onReload: reloadLearning }) : null,
     settings ? h(SettingsModal, { t, settings, initialPage: 'appearance',
       onClose: () => setSettings(null), onSaved: () => setSettings(null) }) : null,
   );

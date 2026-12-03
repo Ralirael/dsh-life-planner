@@ -28,7 +28,10 @@ function SettingsModal(props) {
   const t = props.t;
   const [form, setForm] = React.useState(props.settings || {});
   React.useEffect(() => {
-    if (props.settings) setForm(props.settings);
+    if (!props.settings) return;
+    setForm(props.settings);
+    setTypes(props.settings.taskTypes || []);
+    setTags(props.settings.tags || []);
   }, [props.settings]);
   const [appearance, setAppearance] = React.useState(() => currentAppearance());
   const [page, setPage] = React.useState(props.initialPage || 'tags');
@@ -185,14 +188,14 @@ function SettingsModal(props) {
       const number = Number(form[key]);
       if (form[key] === '' || !Number.isInteger(number) || number < min || number > max) {
         setError(t('settingsNumberRange').replace('{min}', min).replace('{max}', max));
-        setPage('notify');
+        setPage(['archiveAfterDays', 'deleteAfterDays'].includes(key) ? 'general' : 'notify');
         return;
       }
     }
     const changed = (keys) => keys.some((key) => String(form[key]) !== String(previous[key]));
     if (changed(['archiveAfterDays', 'deleteAfterDays']) && Number(form.deleteAfterDays) < Number(form.archiveAfterDays)) {
       setError(t('settingsRetentionOrder'));
-      setPage('notify');
+      setPage('general');
       return;
     }
     if (changed(['nonUrgentQuotaPerWindow', 'maxRemindersPerWindow']) &&
@@ -304,7 +307,10 @@ function SettingsModal(props) {
   };
 
   const doExport = () => {
-    api('export')
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    flushAppearanceSave().then(() => api('export', undefined, { timeout: 60000 }))
       .then((data) => {
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -317,13 +323,16 @@ function SettingsModal(props) {
         URL.revokeObjectURL(url);
         setFeedback(t('exported'));
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setBusy(false));
   };
 
   const doImport = (event) => {
     const file = event.target.files && event.target.files[0];
     event.target.value = '';
-    if (!file) return;
+    if (!file || busy) return;
+    setBusy(true);
+    setError('');
     file
       .text()
       .then((text) => {
@@ -333,13 +342,23 @@ function SettingsModal(props) {
         } catch {
           throw new Error('JSON parse failed');
         }
-        return api('import', { payload });
+        return flushAppearanceSave().then(() => api('import', { payload }, { timeout: 60000 }));
       })
-      .then((result) => {
-        setFeedback(t('imported').replace('{a}', String(result.added)).replace('{u}', String(result.updated)));
-        if (props.onImported) props.onImported();
+      .then(async (result) => {
+        setFeedback(t('imported').replace('{a}', String(result.added)).replace('{u}', String(result.updated)).replace('{r}', String(result.restored || 0)));
+        const appearanceSync = Promise.all([api('ui', undefined, { fresh: true }), api('background.info', undefined, { fresh: true })])
+          .then(([ui, backgrounds]) => {
+            setHostUi(ui);
+            setLegacyBackgroundAssets(backgrounds.assets || {});
+            restoreHostSkin(ui.activeSkin, ui.skinChoice);
+            const restoredAppearance = loadAppearance();
+            applyAppearance(restoredAppearance, { persist: false });
+            return hydrateBackgrounds(restoredAppearance);
+          });
+        await Promise.all([appearanceSync, props.onImported?.(result)]);
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setBusy(false));
   };
 
   const pickBackground = (area) => (event) => {
@@ -680,14 +699,14 @@ function SettingsModal(props) {
         h(
           'div',
           { className: 'lp-toolbar' },
-          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: doExport }, t('exportData')),
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: doExport }, t('exportData')),
           h(
             'button',
-            { className: 'lp-btn-ghost', type: 'button', onClick: () => fileRef.current && fileRef.current.click() },
+            { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: () => fileRef.current && fileRef.current.click() },
             t('importData'),
           ),
           h('input', { ref: fileRef, type: 'file', accept: 'application/json', style: { display: 'none' }, onChange: doImport }),
-        ), h('div', { className: 'lp-meta' }, t('generalHint')),
+        ), h('div', { className: 'lp-meta' }, t('backupScopeHint')), h('div', { className: 'lp-meta' }, t('generalHint')),
       ),
     );
 

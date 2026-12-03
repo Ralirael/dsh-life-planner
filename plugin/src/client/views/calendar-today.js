@@ -30,6 +30,8 @@ function CalendarToday({ t, data, date, lunar, onSettings }) {
   const [icon, condition] = weatherAppearance(weather?.wmoCode);
   const temperature = Number.isFinite(weather?.minC) && Number.isFinite(weather?.maxC)
     ? `${Math.round(weather.minC)}–${Math.round(weather.maxC)} °C` : '';
+  const weatherPending = !data || data.weatherUpdating;
+  const weatherState = weather ? condition : weatherPending ? 'calendarWeatherLoading' : condition;
   const format = (key, value) => t(key).replace('{n}', String(value));
   const details = [
     [t('calendarTemperature'), temperature],
@@ -60,8 +62,10 @@ function CalendarToday({ t, data, date, lunar, onSettings }) {
     data?.holiday?.name ? h('div', { className: 'lp-meta' }, data.holiday.name) : null,
     h('div', { className: 'lp-weather-heading' },
       h('span', { className: 'lp-weather-icon', 'aria-hidden': true }, icon),
-      h('div', null, h('strong', null, t(condition)), h('div', { className: 'lp-meta' }, data?.region || t('calendarRegionUnknown'))),
+      h('div', null, h('strong', null, t(weatherState)), h('div', { className: 'lp-meta' }, data?.region || t('calendarRegionUnknown'))),
       h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => { popup.hide(); onSettings(); } }, t('tipRegion'))),
+    !weather && !weatherPending ? h('div', { className: 'lp-meta', role: 'status' },
+      t(data.weatherAutomatic ? 'calendarWeatherRetry' : 'calendarWeatherManual')) : null,
     details.length ? h('dl', { className: 'lp-weather-details' }, details.map(([label, value]) =>
       h('div', { key: label }, h('dt', null, label), h('dd', null, value)))) : null,
     h('div', { className: 'lp-weather-advice' },

@@ -283,6 +283,28 @@ function kindLabel(t) {
   return t('kindTask');
 }
 
+// Keep data shared by several panels current while the user can see it.
+function useVisibleRefresh(load, interval, enabled = true, loadOnMount = false) {
+  const latest = React.useRef(load);
+  latest.current = load;
+  React.useEffect(() => {
+    if (!enabled || typeof document === 'undefined') return undefined;
+    let active = true;
+    const refresh = () => {
+      if (document.visibilityState !== 'hidden') latest.current(() => active);
+    };
+    if (loadOnMount) latest.current(() => active);
+    else refresh();
+    const timer = setInterval(refresh, interval);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [enabled, interval, loadOnMount]);
+}
+
 /** "10:00-13:00,19:00-02:00" → ranges, or null when the text is malformed. */
 function parseWindowsText(text) {
   const parts = String(text || '')

@@ -17,11 +17,16 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { createHash, randomUUID } from 'node:crypto'
 import { fetchCalendarContext, deepSeekAdvice } from './src/host/daily-advice.js'
-import { calendarAdvice, shouldRefreshCalendar } from './src/host/calendar-advice.js'
-import { clampMastery, scoreKnowledgeAnswer, selectKnowledgeQuestions, studyQuestionTable } from './src/host/study-knowledge.mjs'
+import { calendarAdvice, calendarWithWeather, mergeCalendarDays, shouldRefreshCalendar, shouldRetryWeather } from './src/host/calendar-advice.js'
+import { clampMastery, selectKnowledgeQuestions, studyQuestionTable } from './src/host/study-knowledge.mjs'
 import { chooseStudyFolder, createExternalStudy, ExternalStudyInputError } from './src/host/external-study.mjs'
-import { trimText } from './src/host/study-workspace-protocol.mjs'
+import { createStudyGroups } from './src/host/study-groups.mjs'
+import { trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
 import { macNotificationScript, sendWindowsToast } from './src/host/system-notifications.js'
+import { createReminderQueue } from './src/host/reminder-queue.js'
+import { APPEARANCE_KEYS, BACKUP_REQUEST_LIMIT, PlannerBackupError, exportBackup, prepareBackup, validateImportedTaskGraph } from './src/host/planner-backup.js'
+import { createNativeStudyAnswers } from './src/host/native-study-answers.js'
+import { createStudyActivity } from './src/host/study-activity.js'
 
 export const inject = ['tools']
 
@@ -56,12 +61,31 @@ const BACKGROUND_DIR = join(DATA_DIR, 'backgrounds')
 function nextDue(dueAt, recurrence) {
   if (!recurrence || !recurrence.freq) return null
   const base = dueAt ? new Date(dueAt) : new Date()
-  const step = Math.max(1, Number(recurrence.interval) || 1)
+  if (!Number.isFinite(base.getTime())) return null
+  const step = Math.max(1, Math.trunc(Number(recurrence.interval)) || 1)
   if (recurrence.freq === 'daily') base.setDate(base.getDate() + step)
   else if (recurrence.freq === 'weekly') base.setDate(base.getDate() + 7 * step)
-  else if (recurrence.freq === 'monthly') base.setMonth(base.getMonth() + step)
+  else if (recurrence.freq === 'monthly') {
+    const day = Math.max(1, Math.min(31, Number(recurrence.monthDay) || base.getDate()))
+    base.setDate(1)
+    base.setMonth(base.getMonth() + step)
+    const end = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate()
+    base.setDate(Math.min(day, end))
+  }
   else return null
-  return base.toISOString()
+  return Number.isFinite(base.getTime()) ? base.toISOString() : null
+}
+
+function nextTaskStart(item, nextDeadline) {
+  if (!item.startAt) return undefined
+  if (!item.dueAt) return nextDue(item.startAt, item.recurrence) || undefined
+  const dateOnly = (value) => Date.parse(dayKeyOf(value) + 'T00:00:00Z')
+  const start = new Date(item.startAt)
+  const next = new Date(nextDeadline)
+  const offset = (dateOnly(start) - dateOnly(item.dueAt)) / 86400000
+  next.setDate(next.getDate() + offset)
+  next.setHours(start.getHours(), start.getMinutes(), start.getSeconds(), start.getMilliseconds())
+  return Number.isFinite(next.getTime()) ? next.toISOString() : undefined
 }
 
 /** Any kind other than the two container kinds behaves like a task. */
@@ -126,6 +150,12 @@ function scheduleReview(mastery, from = new Date()) {  const days = reviewInterv
 function studyDayKey(now = new Date()) {
   const date = new Date(now)
   if (date.getHours() < 4) date.setDate(date.getDate() - 1)
+  return dayKeyOf(date)
+}
+
+function shiftDay(key, days) {
+  const date = new Date(`${key}T12:00:00`)
+  date.setDate(date.getDate() + days)
   return dayKeyOf(date)
 }
 
@@ -389,6 +419,7 @@ function rowToItem(row) {
     parentId: row.parent_id || null,
     order: row.ord,
     boardOrder: row.board_order ?? undefined,
+    recurrenceSourceId: row.recurrence_source_id ?? undefined,
     note: row.note || '',
     status: row.status || undefined,
     priority: row.priority === null || row.priority === undefined ? undefined : Number(row.priority),
@@ -552,6 +583,17 @@ function backgroundUrl(area) {
 function backgroundAssetPath(name) {
   const match = /^([a-f0-9]{64})\.([a-z]+)$/.exec(String(name || ''))
   return match && Object.hasOwn(BACKGROUND_MIME, match[2]) ? join(BACKGROUND_IMAGES, name) : null
+}
+
+const backupImages = {
+  legacy(area) {
+    const source = backgroundFile(area)
+    return source && { buffer: readFileSync(source), ext: extname(source).slice(1) }
+  },
+  asset(name) {
+    const source = backgroundAssetPath(name)
+    return source && existsSync(source) ? readFileSync(source) : null
+  },
 }
 
 function saveBackgroundAsset(buffer, ext) {
@@ -766,19 +808,16 @@ function readPdfText(target) {
 
 /** "10:00-13:00,19:00-02:00" -> list of minute ranges; an end before the start wraps past midnight. */
 function parseWindows(text) {
-  return String(text || '')
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      const [start, end] = part.split('-').map((piece) => piece.trim())
-      const toMinutes = (value) => {
-        const [hours, minutes] = String(value).split(':').map(Number)
-        return (hours || 0) * 60 + (minutes || 0)
-      }
-      return { start: toMinutes(start), end: toMinutes(end) }
-    })
-    .filter((range) => Number.isFinite(range.start) && Number.isFinite(range.end))
+  if (typeof text !== 'string') return null
+  const ranges = []
+  for (const part of text.split(',').map((range) => range.trim()).filter(Boolean)) {
+    const match = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec(part)
+    if (!match) return null
+    const [sh, sm, eh, em] = match.slice(1).map(Number)
+    if (sh > 23 || eh > 23 || sm > 59 || em > 59) return null
+    ranges.push({ start: sh * 60 + sm, end: eh * 60 + em })
+  }
+  return ranges
 }
 
 
@@ -859,7 +898,7 @@ function migrateLegacy(db) {
   return true
 }
 
-function createStore() {
+function createStore({ backupOnOpen = true } = {}) {
   mkdirSync(DATA_DIR, { recursive: true })
   const db = new DatabaseSync(DB_FILE)
   // Keep a rollback snapshot before the first launch with the new schema.
@@ -887,6 +926,8 @@ function createStore() {
   if (!columns.includes('start_at')) db.exec('ALTER TABLE items ADD COLUMN start_at TEXT')
   if (!columns.includes('location')) db.exec('ALTER TABLE items ADD COLUMN location TEXT')
   if (!columns.includes('board_order')) db.exec('ALTER TABLE items ADD COLUMN board_order INTEGER')
+  if (!columns.includes('recurrence_source_id')) db.exec('ALTER TABLE items ADD COLUMN recurrence_source_id TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS items_recurrence_source ON items(recurrence_source_id)')
   const subjectColumns = db.prepare('PRAGMA table_info(subjects)').all().map((column) => column.name)
   if (!subjectColumns.includes('exam_date')) db.exec('ALTER TABLE subjects ADD COLUMN exam_date TEXT')
   if (!subjectColumns.includes('position')) db.exec('ALTER TABLE subjects ADD COLUMN position INTEGER')
@@ -1021,10 +1062,10 @@ function createStore() {
     "UPDATE items SET priority = CASE priority WHEN 'high' THEN '8' WHEN 'medium' THEN '5' WHEN 'low' THEN '1' ELSE priority END WHERE priority IN ('high','medium','low')",
   )
   migrateLegacy(db)
-  writeBackup(db)
 
-  const allItems = () => db.prepare(`SELECT ${ITEM_COLUMNS}, board_order FROM items`).all().map(rowToItem)
-  const getItem = (id) => rowToItem(db.prepare(`SELECT ${ITEM_COLUMNS}, board_order FROM items WHERE id = ?`).get(id))
+  const itemReadColumns = ITEM_COLUMNS + ', board_order, recurrence_source_id'
+  const allItems = () => db.prepare(`SELECT ${itemReadColumns} FROM items`).all().map(rowToItem)
+  const getItem = (id) => rowToItem(db.prepare(`SELECT ${itemReadColumns} FROM items WHERE id = ?`).get(id))
 
   function isDone(item) {
     return Boolean(item && item.completedAt)
@@ -1165,6 +1206,7 @@ function createStore() {
 
   function requireConversationStudyTask(id) {
     const row = requireStudyTaskRow(id)
+    if (externalStudy.forTask(id)?.shared) throw new Error('该任务由 DSH 与外部 Agent 共用，请使用 study_group_course 获取占用后继续学习')
     if (externalStudy.isManaged(id)) throw new Error('该任务由外部工作区管理，请在对应文件夹中继续学习')
     return row
   }
@@ -1188,17 +1230,20 @@ function createStore() {
       .run(next.status, next.startAt ?? null, next.dueAt ?? null, next.completedAt ?? null, now.toISOString(), item.id)
   }
 
-  function finishStudyDayAt(taskId, answeredAt, now = answeredAt) {
-    const day = studyDayKey(answeredAt)
+  function finishStudyDayAt(taskId, answeredAt, now = answeredAt, day = studyDayKey(answeredAt)) {
     const row = requireStudyTaskRow(taskId)
     write(() => {
       const stamp = answeredAt.toISOString()
       db.prepare('INSERT OR IGNORE INTO completion_events VALUES (?,?,?,?,?)').run('study', taskId, day, stamp, null)
       if (row.last_done_day && row.last_done_day >= day) return
       if (day === studyDayKey(now)) {
+        // Offline work may arrive after the user deferred this task. Keep the
+        // recorded progress without overriding their current schedule.
+        if (studyTaskState(row, now) === 'todo') return
         db.prepare('UPDATE study_tasks SET last_done_day=?, scheduled=0, scheduled_at=NULL, updated_at=? WHERE id=?')
           .run(day, now.toISOString(), taskId)
         syncStudyMirror({ ...row, last_done_day: day, scheduled: 0, scheduled_at: null }, now)
+        if (row.item_id) reminders.forget(row.item_id)
       } else {
         db.prepare('UPDATE study_tasks SET last_done_day=? WHERE id=?').run(day, taskId)
       }
@@ -1210,6 +1255,7 @@ function createStore() {
     db.prepare('UPDATE study_tasks SET scheduled=?, scheduled_at=?, updated_at=? WHERE id=?')
       .run(Number(future), scheduledAt, now.toISOString(), row.id)
     syncStudyMirror({ ...row, scheduled: future, scheduled_at: scheduledAt }, now)
+    if (future && row.item_id) reminders.forget(row.item_id)
   }
 
   function visibleItems(now = new Date()) {
@@ -1251,25 +1297,26 @@ function createStore() {
   const write = (operation) => {
     // Reentrant transactions: an inner call joins the outer one with a savepoint
     // instead of failing with "cannot start a transaction within a transaction".
+    const nested = writeDepth > 0
     const savepoint = `sp_${writeDepth}`
-    if (writeDepth > 0) db.exec(`SAVEPOINT ${savepoint}`)
+    if (nested) db.exec(`SAVEPOINT ${savepoint}`)
     else db.exec('BEGIN')
     writeDepth += 1
     try {
       const result = operation()
-      writeDepth -= 1
-      if (writeDepth > 0) db.exec(`RELEASE ${savepoint}`)
+      if (nested) db.exec(`RELEASE ${savepoint}`)
       else db.exec('COMMIT')
       return result
     } catch (error) {
-      writeDepth -= 1
       try {
-        if (writeDepth > 0) db.exec(`ROLLBACK TO ${savepoint}`)
+        if (nested) db.exec(`ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`)
         else db.exec('ROLLBACK')
       } catch {
         // The transaction may already be gone; the original error matters more.
       }
       throw error
+    } finally {
+      writeDepth -= 1
     }
   }
 
@@ -1304,12 +1351,15 @@ function createStore() {
   function saveSettings(patch) {
     const entries = []
     for (const [key, value] of Object.entries(patch || {})) {
-      if (!(key in DEFAULT_SETTINGS)) continue
+      if (!Object.hasOwn(DEFAULT_SETTINGS, key)) continue
       if (key === 'adviceRegion') {
         if (typeof value === 'string') entries.push([key, value.trim().slice(0, 80)])
         continue
       }
-      if (['calendarAutoRefresh', 'adviceRegionLocked', 'dailyAdvice'].includes(key) && typeof value !== 'boolean') continue
+      if (['calendarAutoRefresh', 'adviceRegionLocked', 'dailyAdvice', 'systemNotify'].includes(key) && typeof value !== 'boolean') continue
+      if (['weekdayWindows', 'weekendWindows'].includes(key) && !parseWindows(value)) {
+        throw new Error('无效的提醒时段 / Invalid reminder window')
+      }
       const limits = SETTING_LIMITS[key]
       if (limits) {
         const number = Number(value)
@@ -1334,53 +1384,11 @@ function createStore() {
   let windowSent = 0
   let windowTotal = 0
 
-  function matchRange(minutes, ranges) {
-    for (let index = 0; index < ranges.length; index += 1) {
-      const range = ranges[index]
-      if (range.end >= range.start) {
-        if (minutes >= range.start && minutes < range.end) return index
-      } else if (minutes >= range.start || minutes < range.end) {
-        return index
-      }
-    }
-    return -1
-  }
-
-  let hostDelivery = null
-  let storeClosed = false
-  function deliverHostNotification(now) {
-    if (DEV || hostDelivery || readSettings().systemNotify === false) return
-    const row = db.prepare(`SELECT * FROM notifications
-      WHERE host_notified=0 AND host_attempts<3 AND created_at>=?
-      ORDER BY CASE WHEN kind='study' THEN 0 ELSE 1 END, host_attempts, created_at LIMIT 1`)
-      .get(new Date(now.getTime() - 86400000).toISOString())
-    if (!row) return
-    hostDelivery = row.id
-    db.prepare('UPDATE notifications SET host_attempts=host_attempts+1 WHERE id=?').run(row.id)
-    const title = row.kind === 'study' ? '学习任务开始' : row.kind === 'long' ? '长期计划提醒' : '近期任务提醒'
-    const detail = [row.title, row.due_at && new Date(row.due_at).toLocaleString(), row.priority != null && `P${row.priority}`]
-      .filter(Boolean).join(' · ')
-    Promise.resolve(hostNotify(title, detail))
-      .then(({ sent }) => {
-        if (sent && !storeClosed) db.prepare('UPDATE notifications SET host_notified=1 WHERE id=?').run(row.id)
-      })
-      .catch((error) => console.error('[life-planner] system notification failed', error))
-      .finally(() => { hostDelivery = null })
-  }
+  const reminders = createReminderQueue(db, { readSettings, send: DEV ? null : hostNotify, newId })
 
   function pushNotification(item, now, kind) {
     write(() => {
-      // One undelivered reminder per item is enough; a second identical one
-      // while the first is still waiting would only be noise.
-      const waiting = db
-        .prepare('SELECT 1 AS hit FROM notifications WHERE delivered_at IS NULL AND host_notified=0 AND item_id = ? LIMIT 1')
-        .get(item.id)
-      if (!waiting) {
-        const noteId = newId('note')
-        db.prepare(
-          'INSERT INTO notifications (id,item_id,title,due_at,kind,priority,created_at,delivered_at) VALUES (?,?,?,?,?,?,?,NULL)',
-        ).run(noteId, item.id, item.title, item.dueAt || null, kind, item.priority ?? null, now.toISOString())
-      }
+      reminders.enqueue(item, now, kind)
       db.prepare('UPDATE items SET last_notified_at=?, defer_started_at=NULL WHERE id=?').run(now.toISOString(), item.id)
     })
   }
@@ -1395,8 +1403,10 @@ function createStore() {
       if (now.getTime() - tracker.at > 60000) studyTrackers.delete(id)
     }
     const stampOf = (item) => new Date(item.updatedAt || item.createdAt).getTime()
-    const archiveCutoff = now.getTime() - Number(settings.archiveAfterDays) * 86400000
-    const deleteCutoff = now.getTime() - Number(settings.deleteAfterDays) * 86400000
+    const archiveAfter = Math.max(1, Number(settings.archiveAfterDays) || DEFAULT_SETTINGS.archiveAfterDays)
+    const deleteAfter = Math.max(7, archiveAfter, Number(settings.deleteAfterDays) || DEFAULT_SETTINGS.deleteAfterDays)
+    const archiveCutoff = now.getTime() - archiveAfter * 86400000
+    const deleteCutoff = now.getTime() - deleteAfter * 86400000
 
     // Study entries never remind: an overdue one simply slides to the current
     // study day, and the tutor raises it in conversation instead.
@@ -1406,8 +1416,7 @@ function createStore() {
         .all(now.toISOString())
       for (const task of due) {
         writeStudySchedule(task, false, null, now)
-        db.prepare('INSERT INTO notifications (id,item_id,title,kind,created_at) VALUES (?,?,?,?,?)')
-          .run(newId('note'), task.item_id || task.id, task.title, 'study', now.toISOString())
+        if (task.item_id) reminders.enqueue({ id: task.item_id, title: task.title }, now, 'study')
       }
     })
     for (const row of db
@@ -1451,7 +1460,6 @@ function createStore() {
           db.prepare('UPDATE items SET archived_at=? WHERE id=?').run(now.toISOString(), item.id)
         }
       }
-      // Undelivered reminders are kept: a panel that was closed still matters.
       db.prepare('DELETE FROM notifications WHERE delivered_at IS NOT NULL AND created_at < ?').run(
         new Date(now.getTime() - 30 * 86400000).toISOString(),
       )
@@ -1464,13 +1472,14 @@ function createStore() {
       )
     })
 
-    const weekend = now.getDay() === 0 || now.getDay() === 6
-    const ranges = parseWindows(weekend ? settings.weekendWindows : settings.weekdayWindows)
     const minutes = now.getHours() * 60 + now.getMinutes()
-    const rangeIndex = matchRange(minutes, ranges)
-    if (rangeIndex < 0) return
-
-    const key = `${now.toISOString().slice(0, 10)}-${rangeIndex}`
+    const today = dayKeyOf(now)
+    const yesterday = shiftDay(today, -1)
+    const windows = (day) => parseWindows(day === 0 || day === 6 ? settings.weekendWindows : settings.weekdayWindows) || []
+    const overnight = windows((now.getDay() + 6) % 7).find(({ start, end }) => end < start && minutes < end)
+    const range = overnight || windows(now.getDay()).find(({ start, end }) => minutes >= start && (end < start || minutes < end))
+    if (!range) return
+    const key = `${overnight ? yesterday : today}-${range.start}-${range.end}`
     if (key !== windowKey) {
       windowKey = key
       windowSent = 0
@@ -1487,10 +1496,11 @@ function createStore() {
     for (const item of currentItems) {
       if (!isTaskLike(item.kind) || item.completedAt || item.archivedAt) continue
       if (planTaskIds.has(item.id)) continue
+      if (item.startAt && Date.parse(item.startAt) > now.getTime()) continue
+      if (reminders.waiting(item.id, now)) continue
       const last = item.lastNotifiedAt ? new Date(item.lastNotifiedAt).getTime() : 0
       if (!item.dueAt) {
         if (longTermMs <= 0) continue
-        if (item.startAt && Date.parse(item.startAt) > now.getTime()) continue
         // Long-term work has no deadline to count down; it recurs on its own
         // cadence and queues behind anything that is actually due.
         if (last && now.getTime() - last < longTermMs) continue
@@ -1548,7 +1558,7 @@ function createStore() {
 
   const store = {
     close() {
-      storeClosed = true
+      reminders.close()
       db.close()
     },
     snapshot,
@@ -1701,6 +1711,10 @@ function createStore() {
         if (mirror && next.title !== item.title) {
           db.prepare('UPDATE study_tasks SET title=?, updated_at=? WHERE id=?').run(next.title, stamp, mirror.id)
         }
+        if (next.startAt !== item.startAt || next.dueAt !== item.dueAt) {
+          reminders.forget(id)
+          db.prepare('UPDATE items SET last_notified_at=NULL, defer_started_at=NULL WHERE id=?').run(id)
+        }
         if (patch.dependsOn !== undefined) next.dependsOn = this.depends(id, patch.dependsOn).dependsOn
       })
       return { ...next, updatedAt: stamp }
@@ -1747,11 +1761,15 @@ function createStore() {
           db.prepare('INSERT OR IGNORE INTO completion_events VALUES (?,?,?,?,?)')
             .run('task', id, studyDayKey(new Date(completedAt)), completedAt, onTime)
         }
-      })
-      // A repeating task keeps its history and spawns the next occurrence.
-      if (done && !item.completedAt && item.recurrence && item.recurrence.freq) {
+        if (done) reminders.forget(id)
+        // Reopening an occurrence leaves its already-created successor intact.
+        if (!done || item.completedAt || !item.recurrence?.freq ||
+            db.prepare('SELECT id FROM items WHERE recurrence_source_id=? LIMIT 1').get(id)) return
         const due = nextDue(item.dueAt, item.recurrence)
         if (due) {
+          const recurrence = item.recurrence.freq === 'monthly'
+            ? { ...item.recurrence, monthDay: item.recurrence.monthDay || new Date(item.dueAt || completedAt).getDate() }
+            : item.recurrence
           const copy = this.addItem({
             kind: item.kind,
             title: item.title,
@@ -1759,16 +1777,19 @@ function createStore() {
             priority: item.priority,
             note: item.note,
             dueAt: due,
+            startAt: nextTaskStart(item, due),
+            location: item.location,
             tags: item.tags,
             taskType: item.taskType,
           })
-          db.prepare('UPDATE items SET recurrence=?, depends_on=? WHERE id=?').run(
-            JSON.stringify(item.recurrence),
+          db.prepare('UPDATE items SET recurrence=?, depends_on=?, recurrence_source_id=? WHERE id=?').run(
+            JSON.stringify(recurrence),
             JSON.stringify(item.dependsOn || []),
+            id,
             copy.id,
           )
         }
-      }
+      })
       // Return the stored row, not the pre-update snapshot: notes, timestamps
       // and a recurrence's next due date must be visible to the caller.
       const stored = getItem(id)
@@ -1779,7 +1800,10 @@ function createStore() {
       if (!item) throw new Error(`item not found: ${id}`)
       if (db.prepare('SELECT 1 FROM study_tasks WHERE item_id=?').get(id)) throw new Error('不能从规划归档学习任务')
       const archivedAt = nowIso()
-      write(() => db.prepare('UPDATE items SET archived_at=?, updated_at=? WHERE id=?').run(archivedAt, archivedAt, id))
+      write(() => {
+        db.prepare('UPDATE items SET archived_at=?, updated_at=? WHERE id=?').run(archivedAt, archivedAt, id)
+        reminders.forget(id)
+      })
       return { ...item, archivedAt }
     },
     restore(id) {
@@ -1922,6 +1946,7 @@ function createStore() {
           item.location || null,
         )
         if (Number.isInteger(item.boardOrder)) db.prepare('UPDATE items SET board_order=? WHERE id=?').run(item.boardOrder, id)
+        if (item.recurrenceSourceId) db.prepare('UPDATE items SET recurrence_source_id=? WHERE id=?').run(item.recurrenceSourceId, id)
         db.prepare('DELETE FROM trash WHERE id=?').run(id)
       })
       return item
@@ -1946,7 +1971,8 @@ function createStore() {
     },
     moveBoardItem({ id, column, anchorId, after, force }) {
       if (!['todo', 'doing', 'blocked', 'done'].includes(column)) throw new Error('invalid board column')
-      return write(() => {
+      let rescheduledTask
+      const result = write(() => {
         const now = new Date()
         let index = plannerIndex(now)
         const item = index.byId.get(id)
@@ -1964,6 +1990,7 @@ function createStore() {
               throw new Error('不能手动更改学习任务的完成状态，学习任务可在待办和进行中之间移动')
             }
             writeStudySchedule(mirror, column === 'todo', null, now)
+            rescheduledTask = mirror.id
           } else if ((column === 'done' || previous === 'done') && item.legacyStudy) {
             throw new Error('不能手动更改学习任务的完成状态')
           } else if (column === 'done') {
@@ -1986,6 +2013,8 @@ function createStore() {
         others.forEach((entry, position) => update.run(position, entry.id))
         return { item: view(getItem(id)), column }
       })
+      if (rescheduledTask) externalStudy.syncTask(rescheduledTask)
+      return result
     },
     readSettings,
     saveSettings,
@@ -2343,6 +2372,7 @@ function createStore() {
           const goal = this.effectiveTarget(row, day)
           const progress = this.dayProgress(row.id, day)
           const workspace = externalStudy.forTask(row.id)
+          const membership = studyGroups.member.get(row.id)
           return {
             id: row.id,
             title: row.title,
@@ -2366,6 +2396,9 @@ function createStore() {
             itemId: row.item_id || null,
             sessionId: row.session_id || null,
             externalWorkspaceId: workspace?.id || null,
+            shared: Boolean(workspace?.shared),
+            parentGroupId: membership?.group_id || null,
+            dshOnly: Boolean(membership?.dsh_only),
             lastDoneDay: row.last_done_day || null,
             doneToday: state === 'done',
             overdueDays: this.studyTaskOverdue(row, day),
@@ -2661,12 +2694,15 @@ function createStore() {
      * (`learned = 0`), reviews come from the weakest studied entries. A score of
      * 0 only blocks gaining points for three days — it never blocks asking.
      *
-     * `mix` may override the split: `{ newCount, reviewCount }`.
+     * Pass newCount/reviewCount for a daily mix, or itemIds for a focused lesson.
      */
     nextStudyQuestions(taskId, count = 5, mix) {
       const task = requireConversationStudyTask(taskId)
+      const now = new Date()
+      nativeAnswers.recoverTask(task, now)
+      if (studyTaskState(requireStudyTaskRow(taskId), now) === 'todo') throw new Error('学习任务还在未来安排，不能开始新一轮')
       const take = Math.max(1, Math.min(20, Math.trunc(Number(count)) || 5))
-      const day = studyDayKey(new Date())
+      const day = studyDayKey(now)
       const goal = this.effectiveTarget(task, day)
       const progress = this.dayProgress(taskId, day)
       const askedNew = Math.max(0, goal.newTarget - progress.answeredNew)
@@ -2679,7 +2715,8 @@ function createStore() {
         : Math.max(0, Math.min(take - wantNew, askedReview))
       const conn = this.openKnowledge(task, true)
       try {
-        const result = selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading: task.grading })
+        const result = selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading: task.grading, itemIds: mix?.itemIds })
+        for (const question of result.questions) question.answerId = randomUUID()
         if (result.poolNew === 0 && result.poolReview === 0) {
           try { result.finishedToday = this.finishStudyDay(taskId).doneToday } catch { result.finishedToday = false }
         }
@@ -2695,59 +2732,25 @@ function createStore() {
      * removes one and starts that lock. Items at 10 are mastered and stop
      * appearing. The score itself is never returned, so a reply cannot leak it.
      */
-    recordStudyAnswer(taskId, itemId, verdict) {
+    recordStudyAnswer(taskId, itemId, verdict, answerId) {
       const task = requireConversationStudyTask(taskId)
       const now = new Date()
-      this.unsealLearningFiles(task)
-      let conn
-      try {
-        conn = this.openKnowledge(task, false)
-        conn.exec('BEGIN IMMEDIATE')
-        let scored
-        try {
-          scored = scoreKnowledgeAnswer(conn, itemId, verdict, task.grading, now)
-          conn.exec('COMMIT')
-        } catch (error) {
-          conn.exec('ROLLBACK')
-          throw error
-        }
-        const day = studyDayKey(now)
-        write(() => {
-          if (scored.mastered && scored.correct !== null) {
-            db.prepare('DELETE FROM mistakes WHERE item_id=? AND task_id=?').run(itemId, taskId)
-          }
-          appendStudyProgress(taskId, day, scored.isNew, scored.correct)
-        })
-        const progress = this.dayProgress(taskId, day)
-        const goal = this.effectiveTarget(task, day)
-        const newDone = progress.answeredNew >= goal.newTarget || scored.poolNew === 0
-        const reviewDone = progress.answeredReview >= goal.reviewTarget || scored.poolReview === 0
-        let finished = false
-        if (newDone && reviewDone) {
-          try { finished = this.finishStudyDay(taskId).doneToday } catch { /* Keep an already recorded answer. */ }
-        }
-        const { poolNew, poolReview, ...result } = scored
-        return {
-          ...result, answeredToday: progress.answered, targetToday: goal.total,
-          answeredNew: progress.answeredNew, targetNew: goal.newTarget,
-          answeredReview: progress.answeredReview, targetReview: goal.reviewTarget,
-          finishedToday: finished || task.last_done_day === day,
-        }
-      } finally {
-        conn?.close()
-        this.sealLearningFiles(task)
-      }
+      const day = studyDayKey(now)
+      return nativeAnswers.record(task, itemId, verdict, answerId, now, day, this.effectiveTarget(task, day), studyTaskState(task, now) !== 'todo')
     },
+    recoverStudyAnswers(now) { nativeAnswers.recover(now) },
 
     /** Mark today's study interaction as done, which completes the mirrored task. */
     finishStudyDay(taskId) {
-      requireConversationStudyTask(taskId)
-      return finishStudyDayAt(taskId, new Date())
+      const task = requireConversationStudyTask(taskId)
+      const now = new Date()
+      if (studyTaskState(task, now) === 'todo') throw new Error('学习任务还在未来安排，不能提前结束')
+      return finishStudyDayAt(taskId, now)
     },
 
     /** Days without a completed interaction, for the conversation to raise. */
     studyTaskOverdue(row, day) {
-      const anchor = row.last_done_day || (row.created_at ? dayKeyOf(new Date(row.created_at)) : '')
+      const anchor = row.last_done_day || (row.created_at ? studyDayKey(new Date(row.created_at)) : '')
       if (!anchor) return 0
       const from = new Date(`${anchor}T00:00:00`).getTime()
       const to = new Date(`${day}T00:00:00`).getTime()
@@ -2804,23 +2807,28 @@ function createStore() {
     studyProgress(taskId, days = 14) {
       const task = requireStudyTaskRow(taskId)
       const span = Math.max(1, Math.min(90, Math.round(Number(days) || 14)))
-      const today = studyDayKey(new Date())
-      const from = studyDayKey(new Date(Date.now() - (span - 1) * 86400000))
+      const now = new Date()
+      const today = studyDayKey(now)
+      const from = shiftDay(today, 1 - span)
+      const createdDay = task.created_at ? studyDayKey(new Date(task.created_at)) : from
       const rows = db
         .prepare('SELECT * FROM study_day_progress WHERE task_id=? AND day>=? ORDER BY day')
-        .all(taskId, dayKeyOf(new Date(`${from}T00:00:00`)))
+        .all(taskId, from)
       const byDay = new Map(rows.map((row) => [row.day, row]))
       const completed = new Set(db.prepare("SELECT day FROM completion_events WHERE kind='study' AND item_id=? AND day>=?")
         .all(taskId, from).map((row) => row.day))
       const history = []
       for (let index = span - 1; index >= 0; index -= 1) {
-        const day = dayKeyOf(new Date(new Date(`${today}T00:00:00`).getTime() - index * 86400000))
+        const day = shiftDay(today, -index)
         const goal = this.effectiveTarget(task, day)
         const progress = byDay.get(day)
         const answeredNew = progress ? progress.answered_new || 0 : 0
         const answeredReview = progress ? progress.answered_review || 0 : 0
         const newMet = answeredNew >= goal.newTarget
         const reviewMet = answeredReview >= goal.reviewTarget
+        const recorded = task.last_done_day === day || completed.has(day)
+        const tracked = recorded || answeredNew + answeredReview > 0 ||
+          (day >= createdDay && goal.total > 0 && (day !== today || studyTaskState(task, now) !== 'todo'))
         history.push({
           day,
           targetNew: goal.newTarget,
@@ -2829,47 +2837,36 @@ function createStore() {
           answeredReview,
           newMet,
           reviewMet,
-          done:
-            task.last_done_day === day || completed.has(day) ||
-            (newMet && reviewMet && (goal.newTarget > 0 || goal.reviewTarget > 0 || answeredNew + answeredReview > 0)),
+          tracked,
+          done: recorded || (tracked && newMet && reviewMet),
         })
       }
-      const doneDays = history.filter((entry) => entry.done).length
+      const trackedHistory = history.filter((entry) => entry.tracked)
+      const doneDays = trackedHistory.filter((entry) => entry.done).length
       // Today may simply not have started yet: count back from yesterday then.
-      let cursorIndex = history.length - 1
-      if (cursorIndex >= 0 && !history[cursorIndex].done) cursorIndex -= 1
+      let cursorIndex = trackedHistory.length - 1
+      if (trackedHistory[cursorIndex]?.day === today && !trackedHistory[cursorIndex].done) cursorIndex -= 1
       let streak = 0
       for (let index = cursorIndex; index >= 0; index -= 1) {
-        if (!history[index].done) break
+        if (!trackedHistory[index].done) break
         streak += 1
       }
       return {
         taskId,
         days: history.length,
+        trackedDays: trackedHistory.length,
         doneDays,
         streak,
-        completionRate: history.length ? Math.round((doneDays / history.length) * 100) : 0,
+        completionRate: trackedHistory.length ? Math.round((doneDays / trackedHistory.length) * 100) : 0,
         history,
       }
     },
 
     setStudyTarget(taskId, dailyNew, dailyReview) {
       const row = requireStudyTaskRow(taskId)
-      let nextNew = Number(dailyNew)
-      let nextReview = Number(dailyReview)
-      if (!Number.isFinite(nextReview)) {
-        if (Number.isFinite(nextNew)) {
-          // Only the new half was given: keep review as it is.
-          nextReview =
-            row.daily_review === null || row.daily_review === undefined ? 10 : Number(row.daily_review)
-        } else {
-          const total = 15
-          nextNew = Math.max(1, Math.round(total / 3))
-          nextReview = Math.max(1, total - nextNew)
-        }
-      }
-      nextNew = Math.max(0, Math.min(200, Math.round(nextNew || 0)))
-      nextReview = Math.max(0, Math.min(200, Math.round(nextReview || 0)))
+      const nextNew = Math.max(0, Math.min(200, Math.round(Number(dailyNew ?? row.daily_new ?? 5))))
+      const nextReview = Math.max(0, Math.min(200, Math.round(Number(dailyReview ?? row.daily_review ?? 10))))
+      if (!Number.isFinite(nextNew) || !Number.isFinite(nextReview)) throw new Error('invalid daily target')
       if (nextNew + nextReview <= 0) throw new Error('daily targets must be positive')
       write(() =>
         db
@@ -2888,8 +2885,7 @@ function createStore() {
       const input = target && typeof target === 'object' ? target : { total: target }
       let newTarget = Number(input.newTarget)
       let reviewTarget = Number(input.reviewTarget)
-      const defaultNew = row.daily_new === null || row.daily_new === undefined ? 5 : Number(row.daily_new)
-      const defaultReview = row.daily_review === null || row.daily_review === undefined ? 10 : Number(row.daily_review)
+      const { newTarget: defaultNew, reviewTarget: defaultReview } = this.effectiveTarget(row, day)
       const total = Number(input.total)
       if (!Number.isFinite(newTarget)) newTarget = Number.isFinite(total) ? Math.min(defaultNew, total) : defaultNew
       if (!Number.isFinite(reviewTarget)) {
@@ -2922,11 +2918,9 @@ function createStore() {
     studyTimeWeek(fromDay) {
       const anchor = studyDayKey(new Date())
       const start = this.weekStartOf(fromDay || anchor)
-      const base = new Date(`${start}T00:00:00`)
       const days = []
       for (let index = 0; index < 7; index += 1) {
-        const date = new Date(base.getTime() + index * 86400000)
-        const day = dayKeyOf(date)
+        const day = shiftDay(start, index)
         const target = db.prepare('SELECT * FROM study_time_targets WHERE day=?').get(day)
         const habit = db.prepare('SELECT COALESCE(SUM(seconds),0) AS seconds FROM study_activity WHERE day=?').get(day)
         days.push({
@@ -2934,6 +2928,7 @@ function createStore() {
           planned: target ? Number(target.minutes) : null,
           note: target ? target.note : '',
           actual: Math.round(habit.seconds / 60),
+          actualSeconds: habit.seconds,
         })
       }
       return { weekStart: start, days }
@@ -2943,12 +2938,13 @@ function createStore() {
       const rows = Array.isArray(entries) ? entries : []
       write(() => {
         for (const row of rows) {
-          if (!row || !/^\d{4}-\d{2}-\d{2}$/.test(String(row.day || ''))) continue
+          if (!validStudyDate(row?.day)) throw new Error('invalid study plan date')
           if (row.minutes === null || row.minutes === undefined || row.minutes === '') {
             db.prepare('DELETE FROM study_time_targets WHERE day=?').run(row.day)
             continue
           }
-          const minutes = Math.max(0, Math.min(720, Math.round(Number(row.minutes)) || 0))
+          const minutes = Number(row.minutes)
+          if (!validWeekEntry({ day: row.day, minutes })) throw new Error('study minutes must be a whole number from 0 to 720')
           db.prepare('INSERT OR REPLACE INTO study_time_targets (day,minutes,note) VALUES (?,?,?)').run(
             row.day,
             minutes,
@@ -3055,10 +3051,10 @@ function createStore() {
       const inside = relativePath(root, source)
       // Already inside the workspace: workspace-scoped tools can read it as is,
       // so copying would only duplicate the files.
-      if (inside && !inside.startsWith('..') && !isAbsolute(inside)) {
-        return { shelfId, taskId, target: source, relative: inside, copied: false }
+      if (inside !== '..' && !inside.startsWith('..' + sep) && !isAbsolute(inside)) {
+        return { shelfId, taskId, target: source, relative: inside || '.', copied: false }
       }
-      const targetDir = join(root, 'learning', 'materials')
+      const targetDir = join(root, 'learning', 'materials', createHash('sha256').update(shelf.id).digest('hex').slice(0, 24))
       const name = basename(source)
       const target = join(targetDir, name)
       // Copying a folder into itself would recurse forever.
@@ -3072,7 +3068,7 @@ function createStore() {
       } else {
         cpSync(source, target, { force: true })
       }
-      return { shelfId, taskId, target, relative: join('learning', 'materials', name), copied: true }
+      return { shelfId, taskId, target, relative: relativePath(root, target), copied: true }
     },
 
     /**
@@ -3121,6 +3117,7 @@ function createStore() {
       if (target === dataRoot || target.startsWith(`${dataRoot}${sep}`)) {
         throw new Error('workspacePath must not be inside the plugin data directory')
       }
+      if (studyGroups.ownsRoot(realpathSync(workspacePath))) throw new Error('父工作区请使用学习分组工具')
       // A session owns exactly one task; the workspace path is only the fallback
       // key for older rows that never recorded a session.
       const existing =
@@ -3237,14 +3234,7 @@ function createStore() {
           VALUES (?,?,?,?,?) ON CONFLICT(session_id,day,hour) DO UPDATE SET
           seconds=seconds+excluded.seconds, segments=segments+excluded.segments`)
         if (addInterval) {
-          let cursor = previous.at
-          while (cursor < at) {
-            const date = new Date(cursor)
-            const intoHour = date.getMinutes() * 60000 + date.getSeconds() * 1000 + date.getMilliseconds()
-            const end = Math.min(at, cursor + 3600000 - intoHour)
-            entry.run(sessionId, studyDayKey(date), date.getHours(), Math.round((end - cursor) / 1000), 0)
-            cursor = end
-          }
+          studyActivity.addSpan(sessionId, previous.at, at, false)
         } else if (active) {
           entry.run(sessionId, studyDayKey(now), now.getHours(), 0, 1)
         }
@@ -3253,6 +3243,7 @@ function createStore() {
       else studyTrackers.delete(sessionId)
       return { recorded: true }
     },
+    recordStudyActivity(sessionId, spans, now) { return studyActivity.record(sessionId, spans, now) },
 
     /** Session time and completion events are summarized without conversation content. */
     studyHabitSummary(days = 14, now = new Date()) {
@@ -3310,6 +3301,7 @@ function createStore() {
         activeDays,
         streak,
         averageMinutes: activeDays ? Math.round(active.reduce((sum, row) => sum + row.seconds, 0) / (60 * activeDays)) : 0,
+        averageSeconds: activeDays ? active.reduce((sum, row) => sum + row.seconds, 0) / activeDays : 0,
         studyGoalDays: studyGoals.size,
         studyDoneDays: studyCompletion.size,
         completionRate: studyGoals.size ? Math.round(100 * studyCompletion.size / studyGoals.size) : 0,
@@ -3360,19 +3352,28 @@ function createStore() {
      * study tasks); `all` wipes that too. Settings and habit history survive.
      */
     resetData(scope = 'all') {
-      const tables = ['items', 'plan', 'notifications', 'trash', 'study_plan', 'study_task_materials', 'study_materials']
+      const tables = ['plan', 'notifications', 'trash', 'study_plan', 'study_materials']
       if (scope === 'all') {
-        tables.push('subjects', 'topics', 'mistakes', 'shelf_items', 'study_tasks')
+        tables.push('study_groups')
+        tables.push('items', 'subjects', 'topics', 'mistakes', 'shelf_items', 'study_task_materials', 'study_tasks')
         tables.push('study_day_progress', 'study_day_targets')
       }
-      // Habit history is training data for planning: only an explicit
-      // 'everything' wipe removes it, which the tool does not expose.
-      if (scope === 'everything') tables.push('study_habits', 'daily_tips')
-      const before = { items: db.prepare('SELECT COUNT(*) AS n FROM items').get().n }
+      let removedItems = 0
       write(() => {
-        for (const table of tables) db.prepare(`DELETE FROM ${table}`).run()
+        for (const table of tables) {
+          const result = db.prepare(`DELETE FROM ${table}`).run()
+          if (table === 'items') removedItems = result.changes
+        }
+        if (scope === 'tasks') {
+          removedItems = db.prepare('DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM study_tasks WHERE item_id=items.id)').run().changes
+          db.prepare("UPDATE items SET parent_id=NULL, depends_on='[]'").run()
+          for (const task of db.prepare('SELECT * FROM study_tasks').all()) {
+            if (!getItem(task.item_id)) task.item_id = this.attachStudyItemNode(task.id, task.title)
+            syncStudyMirror(task, new Date())
+          }
+        }
       })
-      return { scope, cleared: tables, removedItems: before.items }
+      return { scope, cleared: tables, removedItems }
     },
 
     updateMistake(id, patch) {
@@ -3420,8 +3421,9 @@ function createStore() {
       const weekday = new Date(day + 'T12:00:00').getDay()
       const habits = this.studyHabitSummary(14, now)
       const allStudyTasks = this.listStudyTasks(now)
-      const tasks = allStudyTasks.filter((task) => !task.externalWorkspaceId && !task.scheduled && !task.doneToday)
-      const externalTasks = allStudyTasks.filter((task) => task.externalWorkspaceId && !task.scheduled)
+      const externalOnly = (task) => task.externalWorkspaceId && !task.shared && !task.parentGroupId
+      const tasks = allStudyTasks.filter((task) => !externalOnly(task) && !task.scheduled && !task.doneToday)
+      const externalTasks = allStudyTasks.filter((task) => externalOnly(task) && !task.scheduled)
       const pendingExternal = externalTasks.filter((task) => !task.doneToday)
       const mirrors = new Set(db.prepare('SELECT item_id FROM study_tasks WHERE item_id IS NOT NULL').all().map((row) => row.item_id))
       const pending = allItems().filter((item) => !item.archivedAt && !item.deletedAt && !isDone(item) && !mirrors.has(item.id))
@@ -3478,7 +3480,8 @@ function createStore() {
       }
     },
 
-    studyAdviceContext(day, settings = readSettings()) {
+    studyAdviceContext(now, settings = readSettings()) {
+      const day = dayKeyOf(now)
       const calendar = this.readUiState('calendar-context')
       const cached = calendar?.preference === settings.adviceRegion ? calendar : null
       return {
@@ -3501,7 +3504,7 @@ function createStore() {
       }
       if (cache && cache.source !== 'legacy' && !refresh) return { ...info, text: cache.text, cached: true }
       const input = this.dailyAdviceInput(day, now)
-      const context = this.studyAdviceContext(day, settings)
+      const context = this.studyAdviceContext(now, settings)
       const first = input.plan.priorities[0]
       const learning = input.study.goals[0]
       const external = input.study.externalProgress
@@ -3598,6 +3601,9 @@ function createStore() {
       } catch {
         return null
       }
+    },
+    readAppearance() {
+      return Object.fromEntries(APPEARANCE_KEYS.map((key) => [key, this.readUiState(key)]))
     },
 
     saveUiState(key, value) {
@@ -3768,27 +3774,32 @@ function createStore() {
       return { id, mastery: value, reviewAt: next, lockUntil, masteredAt }
     },
     exportData() {
-      return {
-        version: 1,
+      return exportBackup(db, {
         exportedAt: nowIso(),
         plan: readPlan(),
         items: allItems(),
         settings: readSettings(),
-      }
+      }, this.readAppearance(), backupImages)
     },
     importData(payload) {
-      if (!payload || typeof payload !== 'object') throw new Error('导入内容不是有效 JSON')
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+          ![undefined, 1, 2].includes(payload.version)) throw new PlannerBackupError('无效或不支持的备份 / Invalid or unsupported backup')
+      const backup = payload.version === 2 ? prepareBackup(db, payload) : null
       const incoming = Array.isArray(payload.items) ? payload.items : []
       const stamp = nowIso()
       let added = 0
       let updated = 0
       let settingsApplied = 0
-      write(() => {
+      let restored = 0
+      let planApplied = false
+      const writtenImages = []
+      const merge = () => {
         for (const raw of incoming) {
           if (!raw || typeof raw.id !== 'string') continue
           const title = String(raw.title || '').trim()
           if (!title) continue
           const existing = getItem(raw.id)
+          if (backup && existing) continue
           if (existing) updated += 1
           else added += 1
           db.prepare(
@@ -3820,62 +3831,64 @@ function createStore() {
           )
           const boardOrder = Number.isInteger(raw.boardOrder) ? raw.boardOrder : existing?.boardOrder
           if (Number.isInteger(boardOrder)) db.prepare('UPDATE items SET board_order=? WHERE id=?').run(boardOrder, raw.id)
+          const recurrenceSourceId = typeof raw.recurrenceSourceId === 'string' ? raw.recurrenceSourceId : existing?.recurrenceSourceId
+          if (recurrenceSourceId) db.prepare('UPDATE items SET recurrence_source_id=? WHERE id=?').run(recurrenceSourceId, raw.id)
         }
-        if (payload.plan && typeof payload.plan.bodyMarkdown === 'string') {
+        if (added || updated) validateImportedTaskGraph(allItems())
+        if (payload.plan && typeof payload.plan.bodyMarkdown === 'string' && (!backup || !readPlan().updatedAt)) {
           db.prepare('INSERT OR REPLACE INTO plan (id,title,body_markdown,updated_at) VALUES (?,?,?,?)').run(
             'plan',
             payload.plan.title || '规划书',
             payload.plan.bodyMarkdown,
             nowIso(),
           )
+          planApplied = true
         }
-        // A full export carries the settings too, so restore them as well.
         if (payload.settings && typeof payload.settings === 'object') {
+          const patch = {}
+          const stored = new Set(db.prepare('SELECT key FROM settings').all().map((row) => row.key))
           for (const [key, value] of Object.entries(payload.settings)) {
-            if (!(key in DEFAULT_SETTINGS)) continue
-            db.prepare('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)').run(key, JSON.stringify(value))
-            settingsApplied += 1
+            if (Object.hasOwn(DEFAULT_SETTINGS, key) && (!backup || !stored.has(key))) patch[key] = value
+          }
+          saveSettings(patch)
+          settingsApplied = Object.keys(patch).length
+        }
+        if (!backup) return
+        restored = backup.restoreRows()
+        this.saveUiStates(backup.restoreAppearance(this.readAppearance(), BACKGROUND_AREAS.some(backgroundFile)))
+        for (const image of backup.assets) {
+          const target = backgroundAssetPath(image.name)
+          if (!existsSync(target)) {
+            saveBackgroundAsset(image.buffer, image.ext)
+            writtenImages.push(target)
           }
         }
-      })
-      return { added, updated, settingsApplied }
+        for (const [area, image] of backup.legacy) {
+          if (backgroundFile(area)) continue
+          const target = join(BACKGROUND_DIR, `${area}.${image.ext}`)
+          writeFileSync(target, image.buffer, { flag: 'wx' })
+          writtenImages.push(target)
+        }
+      }
+      try {
+        write(merge)
+      } catch (error) {
+        for (const path of writtenImages) {
+          try { unlinkSync(path) } catch { /* Keep the original import error. */ }
+        }
+        throw error
+      }
+      return { added, updated, settingsApplied, restored, planApplied }
     },
     scan,
-    deliverHostNotification,
+    deliverHostNotification: reminders.deliver,
     pendingNotifications() {
-      // Nothing is dropped for age: a reminder written while the panel was
-      // closed is still worth showing. Repeats are prevented at enqueue time.
-      const systemEnabled = readSettings().systemNotify !== false
-      return db
-        .prepare(
-          `SELECT * FROM notifications
-            WHERE delivered_at IS NULL OR (? AND host_notified=0 AND host_attempts>=3 AND created_at>=?)
-            ORDER BY created_at DESC LIMIT 50`,
-        )
-        .all(Number(systemEnabled), new Date(Date.now() - 86400000).toISOString())
-        .map((row) => ({
-          id: row.id,
-          itemId: row.item_id,
-          title: row.title,
-          dueAt: row.due_at,
-          kind: row.kind || (row.due_at ? 'short' : 'long'),
-          priority: row.priority,
-          hostNotified: Boolean(row.host_notified),
-          inAppPending: !row.delivered_at,
-          browserFallback: !row.host_notified && row.host_attempts >= 3 && hostDelivery !== row.id && systemEnabled,
-          createdAt: row.created_at,
-        }))
+      return reminders.pending()
     },
     ackNotifications(ids) {
-      write(() => {
-        for (const id of ids || []) {
-          db.prepare('UPDATE notifications SET delivered_at=? WHERE id=?').run(nowIso(), id)
-        }
-      })
+      write(() => reminders.acknowledge(ids, nowIso()))
     },
-    ackSystemNotification(id) {
-      db.prepare('UPDATE notifications SET host_notified=1 WHERE id=? AND host_attempts>=3').run(id)
-    },
+    ackSystemNotification: reminders.acknowledgeSystem,
     savePlan(bodyMarkdown) {      const updatedAt = nowIso()
       write(() =>
         db
@@ -3900,7 +3913,49 @@ function createStore() {
     },
   }
 
+  const studyActivity = createStudyActivity(db, write, studyDayKey)
+  const nativeAnswers = createNativeStudyAnswers(db, {
+    write,
+    findTask: (id) => db.prepare('SELECT * FROM study_tasks WHERE id=?').get(id),
+    withKnowledge(task, operation) {
+      const external = externalStudy.forTask(task.id)
+      const seal = !external || external.path !== task.workspace_path
+      if (seal) store.unsealLearningFiles(task)
+      let conn
+      try {
+        conn = store.openKnowledge(task, false)
+        conn.exec('PRAGMA synchronous=FULL; PRAGMA busy_timeout=250')
+        return operation(conn)
+      } finally {
+        try { conn?.close() } finally { if (seal) store.sealLearningFiles(task) }
+      }
+    },
+    applyScore(task, receipt, scored, now) {
+      const day = receipt.study_day
+      if (scored.mastered && scored.correct !== null) {
+        db.prepare('DELETE FROM mistakes WHERE item_id=? AND task_id=?').run(receipt.item_id, task.id)
+      }
+      appendStudyProgress(task.id, day, scored.isNew, scored.correct)
+      const progress = store.dayProgress(task.id, day)
+      const newDone = progress.answeredNew >= receipt.target_new || scored.poolNew === 0
+      const reviewDone = progress.answeredReview >= receipt.target_review || scored.poolReview === 0
+      if (newDone && reviewDone) finishStudyDayAt(task.id, new Date(receipt.answered_at), now, day)
+      const { poolNew, poolReview, ...result } = scored
+      return {
+        ...result, answerId: receipt.answer_id, answeredDay: day,
+        answeredToday: progress.answered, targetToday: receipt.target_new + receipt.target_review,
+        answeredNew: progress.answeredNew, targetNew: receipt.target_new,
+        answeredReview: progress.answeredReview, targetReview: receipt.target_review,
+        finishedToday: day === studyDayKey(now) && studyTaskState(requireStudyTaskRow(task.id), now) === 'done',
+      }
+    },
+  })
   const externalStudy = createExternalStudy(db, {
+    groupAt: (root) => studyGroups.ownsRoot(root),
+    groupOf: (taskId) => studyGroups.member.get(taskId)?.group_id,
+    dshOnly: (taskId) => Boolean(studyGroups.member.get(taskId)?.dsh_only),
+    allowIndependentCourse: (taskId) => studyGroups.allowIndependentCourse(taskId),
+    recoverNative: (task) => nativeAnswers.recoverTask(task, new Date()),
     dataDir: realpathSync(DATA_DIR),
     write, task: requireStudyTaskRow, studyDay: studyDayKey,
     register: (input) => store.registerStudyTask(input),
@@ -3936,15 +3991,66 @@ function createStore() {
     addWeek(entries) {
       const insert = db.prepare('INSERT OR IGNORE INTO study_time_targets(day,minutes,note) VALUES (?,?,?)')
       for (const entry of entries) {
-        if (!entry || typeof entry.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.day)) continue
-        const at = new Date(entry.day + 'T00:00:00Z')
-        if (!Number.isFinite(at.getTime()) || at.toISOString().slice(0, 10) !== entry.day) continue
-        if (!Number.isInteger(entry.minutes) || entry.minutes < 1 || entry.minutes > 720) continue
+        if (!validWeekEntry(entry)) continue
         insert.run(entry.day, entry.minutes, trimText(entry.note, 240))
       }
     },
   })
-  return Object.assign(store, { externalStudy })
+  const studyGroups = createStudyGroups(db, {
+    write, dataDir: realpathSync(DATA_DIR), studyDay: studyDayKey,
+    tasks: (now) => store.listStudyTasks(now), external: externalStudy,
+  })
+  store.sharedCourse = (id, session, path, operation, args) => {
+    const task = requireStudyTaskRow(id)
+    const workspace = externalStudy.forTask(id)
+    if (!workspace?.shared || studyGroups.member.get(id) || !session?.id) throw new Error('该任务未共享给当前学习对话')
+    const actualPath = session.header?.cwd || session.cwd || path
+    if (!actualPath || !existsSync(actualPath) || realpathSync(actualPath) !== realpathSync(workspace.path) ||
+        (task.session_id && task.session_id !== session.id)) throw new Error('请从此任务原有的学习工作区继续')
+    return externalStudy.groupCommand(id, operation, args)
+  }
+  store.syncExternalStudies = (now) => {
+    externalStudy.sync(now)
+    studyGroups.sync(now)
+  }
+  store.externalWorkspaces = () => [...externalStudy.list(), ...studyGroups.externalList()]
+  if (backupOnOpen) writeBackup(db)
+  return Object.assign(store, { externalStudy, studyGroups })
+}
+
+export async function configureStudyGroup({ title, root, courses }) {
+  const store = createStore({ backupOnOpen: false })
+  try {
+    const all = store.listStudyTasks()
+    const ids = courses.map((path) => {
+      const match = all.find((task) => task.workspacePath === path ||
+        (existsSync(task.workspacePath) && existsSync(path) && realpathSync(task.workspacePath) === realpathSync(path)))
+      if (!match) {
+        const existing = all.find((task) => task.workspacePath === join(root, basename(path)))
+        if (existing) return existing.id
+        throw new Error('未找到课程对应的现有学习任务：' + basename(path))
+      }
+      return match.id
+    })
+    let group = store.studyGroups.create({ title, root })
+    for (const id of ids) group = await store.studyGroups.attach(group.id, id)
+    return group
+  } finally { store.close() }
+}
+
+export function restrictStudyGroupCourses(title, paths) {
+  const store = createStore({ backupOnOpen: false })
+  try {
+    const group = store.studyGroups.list().find((entry) => entry.title === title)
+    if (!group) throw new Error('学习分组不存在')
+    const tasks = paths.map((path) => {
+      const task = group.tasks.find((entry) => realpathSync(entry.workspacePath) === realpathSync(path))
+      if (!task) throw new Error('该课程不在指定父分组')
+      return task
+    })
+    for (const task of tasks) store.studyGroups.setManagement(group.id, task.id, false)
+    return store.studyGroups.status(group.id)
+  } finally { store.close() }
 }
 
 /** One backup per process start, pruned to the newest MAX_BACKUPS files. */
@@ -3977,6 +4083,7 @@ function objectSchema(properties, required) {
 const OVERVIEW_LIMIT = 20
 
 function buildTools(store) {
+  const studyWorkspace = (exec, fallback) => exec?.agent?.session?.header?.cwd || exec?.agent?.session?.cwd || fallback
   const strings = { type: 'string' }
 
   return [
@@ -4400,6 +4507,74 @@ function buildTools(store) {
     },
     {
       definition: {
+        name: 'study_group_status',
+        description: 'Look up and bind the parent study group for this learning conversation. The workspacePath is the current conversation workspace. Returns null when it is a regular course workspace.',
+        parameters: objectSchema({ workspacePath: strings }, ['workspacePath']),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute(args, exec) {
+          return { group: store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath)) }
+        },
+      },
+    },
+    {
+      definition: {
+        name: 'study_group_create',
+        description: 'Create and bind a parent study group when the learner chooses grouped study. Use the actual conversation workspace as workspacePath.',
+        parameters: objectSchema({ title: strings, workspacePath: strings }, ['title', 'workspacePath']),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute(args, exec) {
+          const sessionId = exec?.agent?.session?.id
+          if (!sessionId) throw new Error('需要学习模式对话')
+          const root = studyWorkspace(exec, args.workspacePath)
+          const current = store.studyGroups.sessionGroup(sessionId, root)
+          if (current) return current
+          store.studyGroups.create({ title: args.title, root })
+          return store.studyGroups.sessionGroup(sessionId, root)
+        },
+      },
+    },
+    {
+      definition: {
+        name: 'study_group_today',
+        description: 'Set the confirmed courses for today in the parent conversation, or omit taskIds to refresh and read the current group. The parent is done when these courses are each done.',
+        parameters: objectSchema({ workspacePath: strings, taskIds: { type: 'array', items: strings } }, ['workspacePath']),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute(args, exec) {
+          const group = store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath))
+          if (!group) throw new Error('当前对话没有父学习任务')
+          for (const task of group.tasks) store.externalStudy.syncTask(task.id)
+          store.studyGroups.sync()
+          if (args.taskIds !== undefined) {
+            const next = store.studyGroups.select(group.id, args.taskIds)
+            store.studyGroups.sync()
+            return next
+          }
+          return store.studyGroups.status(group.id)
+        },
+      },
+    },
+    {
+      definition: {
+        name: 'study_group_course',
+        description: 'Use the course helper from the bound parent study conversation or the original conversation of a standalone task shared with external agents. Acquire a holder and reuse it for a round, then release. Pass JSON payload for add (items), pick (item ID array), and answer (graded answers).',
+        parameters: objectSchema({
+          workspacePath: strings, taskId: strings, operation: { type: 'string', enum: ['status', 'acquire', 'release', 'add', 'next', 'pick', 'answer', 'end-round', 'finish'] },
+          holder: strings, roundId: strings, count: { type: 'integer', minimum: 1, maximum: 20 },
+          payload: { type: 'array', items: { type: ['string', 'object'] } },
+        }, ['workspacePath', 'taskId', 'operation']),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute(args, exec) {
+          const group = store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath))
+          if (!group) return store.sharedCourse(args.taskId, exec?.agent?.session, args.workspacePath, args.operation, args)
+          if (!group.tasks.some((task) => task.id === args.taskId)) throw new Error('当前对话无权操作该分组课程')
+          const result = store.externalStudy.groupCommand(args.taskId, args.operation, args)
+          if (['answer', 'finish'].includes(args.operation)) store.studyGroups.sync()
+          return result
+        },
+      },
+    },
+    {
+      definition: {
         name: 'study_task_list',
         description:
           'List registered study tasks: id, title, absolute workspace path, template, attached shelf materials, today two-part goals (targetNew/targetReview, answeredNew/answeredReview), doneToday, overdueDays, missing workspace flag and the agent-written summary.',
@@ -4451,11 +4626,12 @@ function buildTools(store) {
       definition: {
         name: 'study_next_questions',
         description:
-          'Return quiz items for today, split into new knowledge and review. New items come from entries never studied; reviews are the weakest studied entries. A score of 0 only pauses scoring for three days - the item is still asked. Each item carries prompt, answer and distractors; ask them all in ONE ask_user_question call, then grade them together. Pass count (1-20, default 5) or explicit newCount/reviewCount to override the split.',
+          'Return quiz items for today, split into new knowledge and review. New items come from entries never studied; reviews are the weakest studied entries. A score of 0 only pauses scoring for three days - the item is still asked. Present the round in one ask_user_question call and grade submitted answers. For a focused lesson, itemIds selects only those eligible items in order and takes precedence over count and the mix.',
         parameters: objectSchema(
           {
             taskId: { ...strings, description: 'Study task id that owns the workspace.' },
             count: { type: 'number', description: 'How many items to return (default 5, max 20).' },
+            itemIds: { type: 'array', items: strings, minItems: 1, maxItems: 20, description: 'Optional ordered IDs from the active cards, points or questions table. Duplicates, missing and mastered items are skipped.' },
             newCount: { type: 'number', description: 'Override: how many new items to include.' },
             reviewCount: { type: 'number', description: 'Override: how many review items to include.' },
           },
@@ -4466,6 +4642,7 @@ function buildTools(store) {
           return store.nextStudyQuestions(args.taskId, args.count || 5, {
             newCount: args.newCount,
             reviewCount: args.reviewCount,
+            itemIds: args.itemIds,
           })
         },
       },
@@ -4474,11 +4651,12 @@ function buildTools(store) {
       definition: {
         name: 'study_answer',
         description:
-          'Record one graded quiz answer. Pass verdict=correct, incorrect or partial. For partial answers, the task grading policy chooses the mastery adjustment. Older callers may use correct.',
+          'Record one graded quiz answer. Pass answerId from study_next_questions and reuse it on retries so the answer is recorded once. Pass verdict=correct, incorrect or partial. For partial answers, the task grading policy chooses the mastery adjustment. Older callers may use correct.',
         parameters: objectSchema(
           {
             taskId: { ...strings, description: 'Study task id.' },
             itemId: { ...strings, description: 'Item id returned by study_next_questions.' },
+            answerId: { ...strings, description: 'Answer identifier returned with the question. Keep it unchanged when retrying the same answer.' },
             correct: { type: 'boolean', description: 'Whether the answer was correct.' },
             verdict: { type: 'string', enum: ['correct', 'incorrect', 'partial'] },
           },
@@ -4487,7 +4665,7 @@ function buildTools(store) {
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args) {
           const verdict = args.verdict ?? (typeof args.correct === 'boolean' ? args.correct ? 'correct' : 'incorrect' : undefined)
-          return store.recordStudyAnswer(args.taskId, args.itemId, verdict)
+          return store.recordStudyAnswer(args.taskId, args.itemId, verdict, args.answerId)
         },
       },
     },
@@ -4525,7 +4703,7 @@ function buildTools(store) {
       definition: {
         name: 'planner_reset',
         description:
-          'Delete stored content. scope=tasks removes the task tree, plan, study plans and notifications; scope=all also removes subjects, topics, mistakes, shelf items and study tasks. Settings and study-habit history are kept. Requires confirm=true.',
+          'Delete stored content. scope=tasks removes ordinary planning, the plan, legacy study plans and notifications while preserving study tasks and their work-tree cards and materials. scope=all also removes subjects, topics, mistakes, shelf items and study tasks. Settings and study-habit history are kept. Requires confirm=true.',
         parameters: objectSchema(
           {
             scope: { type: 'string', enum: ['tasks', 'all'], description: 'How much to delete (default all).' },
@@ -4560,7 +4738,7 @@ function buildTools(store) {
           if (!hasSplit && Number.isFinite(Number(args.dailyTarget))) {
             const total = Math.max(1, Math.min(200, Math.round(Number(args.dailyTarget))))
             const nextNew = Math.max(1, Math.round(total / 3))
-            return store.setStudyTarget(args.taskId, nextNew, Math.max(1, total - nextNew))
+            return store.setStudyTarget(args.taskId, nextNew, total - nextNew)
           }
           return store.setStudyTarget(args.taskId, args.dailyNew, args.dailyReview)
         },
@@ -4595,7 +4773,7 @@ function buildTools(store) {
       definition: {
         name: 'study_finish_today',
         description:
-          "Mark today's study interaction as done for a task: it completes the mirrored tree node for the day and clears the overdue counter. Call it once the day's round is finished (the node reopens automatically tomorrow).",
+          "Mark today's study task complete early with the learner's agreement. Regular round completion is recorded by study_answer. The tree node reopens for the next study day.",
         parameters: objectSchema(
           { taskId: { ...strings, description: 'Study task id.' } },
           ['taskId'],
@@ -4632,7 +4810,7 @@ function buildTools(store) {
                 type: 'object',
                 properties: {
                   day: { type: 'string', description: 'YYYY-MM-DD' },
-                  minutes: { type: 'number', description: 'Planned minutes; null clears the day.' },
+                  minutes: { type: ['integer', 'null'], minimum: 0, maximum: 720, description: 'Planned minutes. Zero records a rest day; null clears the plan.' },
                   note: { type: 'string' },
                 },
                 required: ['day'],
@@ -4849,20 +5027,21 @@ function writeJson(res, status, body) {
 // still stop an unbounded buffer.
 const MAX_BODY_BYTES = 32 * 1024 * 1024
 
-function readBody(req) {
+function readBody(req, limit = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
     req.on('data', (chunk) => {
       size += chunk.length
-      if (size > MAX_BODY_BYTES) {
-        req.destroy()
+      if (size > limit) {
+        chunks.length = 0
         reject(new Error('request body too large'))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (size > limit) return
       try {
         const raw = Buffer.concat(chunks).toString('utf8')
         resolve(raw ? JSON.parse(raw) : {})
@@ -4900,6 +5079,7 @@ export function apply(ctx, config = {}) {
     const settings = store.readSettings()
     const cached = readCalendar(settings)
     const day = dayKeyOf(now)
+    const currentJob = calendarJob?.day === day && calendarJob.settings.adviceRegion === settings.adviceRegion ? calendarJob : null
     return {
       day,
       region: cached?.region?.label || settings.adviceRegion,
@@ -4907,7 +5087,10 @@ export function apply(ctx, config = {}) {
       advice: cached?.advice,
       adviceDay: cached?.adviceDay,
       updatedAt: cached?.updatedAt,
-      updating: Boolean(calendarJob),
+      updating: Boolean(currentJob?.full),
+      weatherUpdating: Boolean(currentJob?.weatherPending),
+      weatherError: cached?.days?.[day]?.weather ? undefined : cached?.weatherError,
+      weatherAutomatic: settings.calendarAutoRefresh,
     }
   }
   const generateAdvice = async (now, force = false) => {
@@ -4928,7 +5111,7 @@ export function apply(ctx, config = {}) {
     const controller = new AbortController()
     studyJob = controller
     const signal = AbortSignal.any([adviceController.signal, controller.signal, AbortSignal.timeout(50000)])
-    const context = store.studyAdviceContext(day, settings)
+    const context = store.studyAdviceContext(now, settings)
     try {
       const text = await deepSeekAdvice(llm, provider, { ...store.dailyAdviceInput(day, now), context }, signal)
       if (!signal.aborted && text) store.saveDailyAdvice(day, text, context.region)
@@ -4944,32 +5127,41 @@ export function apply(ctx, config = {}) {
     const settings = store.readSettings()
     const cached = readCalendar(settings)
     const day = dayKeyOf(now)
-    if (!force && !shouldRefreshCalendar(now, day, cached, settings.calendarAutoRefresh)) return Promise.resolve()
+    const full = force || shouldRefreshCalendar(now, day, cached, settings.calendarAutoRefresh)
+    if (!full && !shouldRetryWeather(now, day, cached, settings.calendarAutoRefresh)) return Promise.resolve()
     if (calendarJob) {
-      if (!force || calendarJob.settings.adviceRegion === settings.adviceRegion &&
-        calendarJob.settings.adviceRegionLocked === settings.adviceRegionLocked) return calendarJob.promise
+      if (calendarJob.day === day && calendarJob.settings.adviceRegion === settings.adviceRegion &&
+        calendarJob.settings.adviceRegionLocked === settings.adviceRegionLocked && (!full || calendarJob.full)) {
+        calendarJob.refreshStudy ||= refreshStudy
+        return calendarJob.promise
+      }
       calendarJob.controller.abort()
     }
     const controller = new AbortController()
-    const job = { controller, settings, refreshStudy }
+    const job = { controller, settings, refreshStudy, day, full, weatherPending: true }
     calendarJob = job
     const signal = AbortSignal.any([adviceController.signal, controller.signal])
     const tomorrow = new Date(now)
     tomorrow.setDate(now.getDate() + 1)
     job.promise = fetchCalendarContext(settings.adviceRegion, [day, dayKeyOf(tomorrow)], signal,
-      cached?.region, settings.adviceRegionLocked)
+      cached?.region, settings.adviceRegionLocked, {
+        includeHolidays: full,
+        onWeather(context) {
+          if (signal.aborted) return
+          job.weatherPending = false
+          store.saveUiState('calendar-context',
+            calendarWithWeather(readCalendar(settings), settings.adviceRegion, context, now, day))
+        },
+      })
       .then((context) => {
-        if (signal.aborted) return
-        for (const [key, weather] of Object.entries(context.days)) {
-          if (cached?.region?.label !== context.region?.label) break
-          weather.weather ||= cached?.days?.[key]?.weather || null
-          weather.holiday ||= cached?.days?.[key]?.holiday || null
-        }
+        if (signal.aborted || !full) return
+        const previous = readCalendar(settings)
+        const days = mergeCalendarDays(previous, context.region, context.days)
         store.saveUiState('calendar-context', {
-          ...context, preference: settings.adviceRegion, adviceDay: day,
-          autoDay: now.getHours() >= 12 ? day : cached?.autoDay,
+          ...previous, ...context, days, preference: settings.adviceRegion, adviceDay: day,
+          autoDay: now.getHours() >= 12 ? day : previous?.autoDay,
           updatedAt: now.toISOString(),
-          advice: calendarAdvice(store.snapshot(now).items, context.days[day]?.weather,
+          advice: calendarAdvice(store.snapshot(now).items, days[day]?.weather,
             (value) => dayKeyOf(value) === day, now),
         })
       })
@@ -4981,9 +5173,7 @@ export function apply(ctx, config = {}) {
       })
     return job.promise
   }
-  const updateSettings = (patch) => {
-    const previous = store.readSettings()
-    const next = store.saveSettings(patch)
+  const applySettingsEffects = (previous, next) => {
     if (previous.dailyAdvice !== false && next.dailyAdvice === false) {
       studyJob?.abort()
       store.todayTip(new Date(), true)
@@ -4998,6 +5188,11 @@ export function apply(ctx, config = {}) {
       pending?.controller.abort()
       refreshCalendar(new Date(), pending?.refreshStudy ? { force: true, refreshStudy: true } : undefined)
     }
+  }
+  const updateSettings = (patch) => {
+    const previous = store.readSettings()
+    const next = store.saveSettings(patch)
+    applySettingsEffects(previous, next)
     return next
   }
   // Existing registrations may predate the type/tag defaults.
@@ -5020,9 +5215,10 @@ export function apply(ctx, config = {}) {
     const tick = () => {
       const now = new Date()
       try {
+        if (runtimeConfig.studyPanel) store.recoverStudyAnswers(now)
         store.scan(now)
-        if (runtimeConfig.studyPanel) store.externalStudy.sync(now)
-        store.deliverHostNotification(now)
+        if (runtimeConfig.studyPanel) store.syncExternalStudies(now)
+        store.deliverHostNotification(now).catch((error) => console.error('[life-planner] reminder delivery failed', error))
       } catch (error) {
         console.error('[life-planner] reminder scan failed', error)
       }
@@ -5088,10 +5284,13 @@ export function apply(ctx, config = {}) {
 
   const canListen = typeof ctx.on === 'function'
   const studySessions = new Set()
-  const isStudySession = (id) => {
-    if (!id || !runtimeConfig.studyMode) return false
+  const studySessionTracking = (id) => {
+    if (!id || !runtimeConfig.studyMode) return { studyTracking: false, studyTrackingPending: false }
     const agent = ctx.get?.('agents')?.get?.(id)
-    return agent ? studyPresetAgent(agent) : studySessions.has(id)
+    const session = agent?.session || ctx.get?.('sessions')?.get?.(id)
+    if (session) return { studyTracking: studyPresetAgent({ session }), studyTrackingPending: false }
+    const known = studySessions.has(id)
+    return { studyTracking: known, studyTrackingPending: !known }
   }
   if (canListen) {
     ctx.effect(() =>
@@ -5107,6 +5306,9 @@ export function apply(ctx, config = {}) {
             // after deletion. The study page or the conversation creates one.
             // Only the session key is written; that is the key tools read.
             store.setSessionEnabled(info.id, true)
+            if (info.cwd && store.studyGroups.ownsRoot(info.cwd)) {
+              store.studyGroups.sessionGroup(info.id, info.cwd)
+            }
           }
         } catch (error) {
           console.error('[life-planner] could not bootstrap the study task', error)
@@ -5141,8 +5343,8 @@ export function apply(ctx, config = {}) {
           const method = url.pathname.startsWith(`${API_PREFIX}/`) ? url.pathname.slice(API_PREFIX.length + 1) : ''
           // The plugin-level switch retires the study data surface entirely; the
           // page then shows its empty state instead of an error.
-          const gated = ['learning', 'study-tasks', 'shelf', 'mistakes', 'tip', 'habits', 'study-time', 'external-studies']
-          const gatedPrefixes = ['mistake.', 'shelf.', 'topic.', 'subject.', 'studytask.', 'study-time.', 'tip.', 'external-study.']
+          const gated = ['learning', 'study-tasks', 'study-groups', 'shelf', 'mistakes', 'tip', 'habits', 'study-time', 'external-studies']
+          const gatedPrefixes = ['mistake.', 'shelf.', 'topic.', 'subject.', 'studytask.', 'study-group.', 'study-time.', 'tip.', 'external-study.']
           const gatedMethods = ['plan.generate', 'plan.done', 'plan.move', 'plan.materials', 'habit.beat']
           const isStudyMethod =
             gated.includes(method) ||
@@ -5152,6 +5354,7 @@ export function apply(ctx, config = {}) {
             const empty = {
               learning: { subjects: [], topics: [], plan: [], mistakes: [] },
               'study-tasks': [],
+              'study-groups': [],
               shelf: [],
               mistakes: [],
               tip: { day: '', text: '' },
@@ -5173,21 +5376,11 @@ export function apply(ctx, config = {}) {
             }
             if (req.method === 'GET' && method === 'session') {
               const sessionId = url.searchParams.get('sessionId') || ''
-              writeJson(res, 200, { ok: true, data: { enabled: store.isSessionEnabled(sessionId), studyTracking: isStudySession(sessionId) } })
+              writeJson(res, 200, { ok: true, data: { enabled: store.isSessionEnabled(sessionId), ...studySessionTracking(sessionId) } })
               return
             }
             if (req.method === 'GET' && method === 'ui') {
-              writeJson(res, 200, {
-                ok: true,
-                data: {
-                  appearance: store.readUiState('appearance'),
-                  skins: store.readUiState('skins'),
-                  activeSkin: store.readUiState('activeSkin'),
-                  skinChoice: store.readUiState('skinChoice'),
-                  skinBackgrounds: store.readUiState('skinBackgrounds'),
-                  skinProfiles: store.readUiState('skinProfiles'),
-                },
-              })
+              writeJson(res, 200, { ok: true, data: store.readAppearance() })
               return
             }
             if (req.method === 'GET' && method === 'settings') {
@@ -5225,8 +5418,13 @@ export function apply(ctx, config = {}) {
               writeJson(res, 200, { ok: true, data: store.listStudyTasks(at ? new Date(at) : undefined) })
               return
             }
+            if (req.method === 'GET' && method === 'study-groups') {
+              store.studyGroups.sync()
+              writeJson(res, 200, { ok: true, data: store.studyGroups.list() })
+              return
+            }
             if (req.method === 'GET' && method === 'external-studies') {
-              writeJson(res, 200, { ok: true, data: store.externalStudy.list() })
+              writeJson(res, 200, { ok: true, data: store.externalWorkspaces() })
               return
             }
             if (req.method === 'GET' && method === 'habits') {
@@ -5277,7 +5475,9 @@ export function apply(ctx, config = {}) {
             }
             if (req.method === 'GET' && method === 'calendar.context') {
               const at = DEV && url.searchParams.get('at')
-              writeJson(res, 200, { ok: true, data: calendarView(at ? new Date(at) : undefined) })
+              const now = at ? new Date(at) : new Date()
+              if (!at) refreshCalendar(now)
+              writeJson(res, 200, { ok: true, data: calendarView(now) })
               return
             }
             if (req.method === 'GET' && method === 'study-time') {
@@ -5292,19 +5492,39 @@ export function apply(ctx, config = {}) {
               writeJson(res, 405, { ok: false, error: 'method not allowed' })
               return
             }
-            const body = await readBody(req)
+            const body = await readBody(req, method === 'import' ? BACKUP_REQUEST_LIMIT : MAX_BODY_BYTES)
             switch (method) {
+              case 'study-group.create':
+                writeJson(res, 200, { ok: true, data: store.studyGroups.create(body) })
+                return
+              case 'study-group.attach':
+                writeJson(res, 200, { ok: true, data: await store.studyGroups.attach(body.id, body.taskId, { externalManagement: body.externalManagement === true }) })
+                return
+              case 'study-group.restrict':
+                writeJson(res, 200, { ok: true, data: store.studyGroups.setManagement(body.id, body.taskId, false) })
+                return
+              case 'study-group.management':
+                writeJson(res, 200, { ok: true, data: store.studyGroups.setManagement(body.id, body.taskId, body.externalManagement) })
+                return
+              case 'study-group.today':
+                store.studyGroups.sync()
+                {
+                  const data = store.studyGroups.select(body.id, body.taskIds)
+                  store.studyGroups.sync()
+                  writeJson(res, 200, { ok: true, data })
+                }
+                return
               case 'external-study.choose': {
                 writeJson(res, 200, { ok: true, data: { path: await chooseStudyFolder() } })
                 return
               }
               case 'external-study.preview': {
-                const { changes, ...preview } = store.externalStudy.prepare(body)
+                const { changes, ...preview } = body.groupId ? store.studyGroups.sharePlan(body) : store.externalStudy.prepare(body)
                 writeJson(res, 200, { ok: true, data: preview })
                 return
               }
               case 'external-study.attach': {
-                writeJson(res, 200, { ok: true, data: await store.externalStudy.attach(body) })
+                writeJson(res, 200, { ok: true, data: body.groupId ? store.studyGroups.share(body) : await store.externalStudy.attach(body) })
                 return
               }
               case 'external-study.relocate': {
@@ -5312,16 +5532,16 @@ export function apply(ctx, config = {}) {
                 return
               }
               case 'external-study.detach': {
-                writeJson(res, 200, { ok: true, data: store.externalStudy.detach(body.id) })
+                writeJson(res, 200, { ok: true, data: body.groupId ? store.studyGroups.unshare(body.groupId) : store.externalStudy.detach(body.id) })
                 return
               }
               case 'external-study.sync': {
-                store.externalStudy.sync()
-                writeJson(res, 200, { ok: true, data: store.externalStudy.list() })
+                store.syncExternalStudies()
+                writeJson(res, 200, { ok: true, data: store.externalWorkspaces() })
                 return
               }
               case 'external-study.open': {
-                const folder = store.externalStudy.list().find((entry) => entry.id === body.id)
+                const folder = store.externalWorkspaces().find((entry) => entry.id === body.id)
                 if (!folder || folder.missing) throw new Error('外部工作区文件夹不可用，请重新定位')
                 writeJson(res, 200, { ok: true, data: openShelfTarget({ kind: 'dir', path: folder.path }) })
                 return
@@ -5410,14 +5630,19 @@ export function apply(ctx, config = {}) {
                 return
               }
               case 'habit.beat': {
-                const { sessionId, tracker, active } = body
-                if (typeof sessionId !== 'string' || typeof tracker !== 'string' || !tracker || tracker.length > 80 || !isStudySession(sessionId)) {
+                const { sessionId, tracker, active, spans } = body
+                if (typeof sessionId !== 'string' || !studySessionTracking(sessionId).studyTracking) {
                   writeJson(res, 403, { ok: false, error: 'study conversation required' })
                   return
                 }
                 const now = DEV && body.at ? new Date(body.at) : new Date()
                 if (!Number.isFinite(now.getTime())) throw new Error('invalid heartbeat time')
-                writeJson(res, 200, { ok: true, data: store.recordStudyBeat(sessionId, tracker, active === true, now) })
+                if (spans === undefined && (typeof tracker !== 'string' || !tracker || tracker.length > 80)) {
+                  throw new Error('invalid activity tracker')
+                }
+                const data = spans === undefined ? store.recordStudyBeat(sessionId, tracker, active === true, now)
+                  : store.recordStudyActivity(sessionId, spans, now)
+                writeJson(res, 200, { ok: true, data })
                 return
               }
               case 'studytask.update': {
@@ -5605,7 +5830,10 @@ export function apply(ctx, config = {}) {
                 return
               }
               case 'import': {
-                writeJson(res, 200, { ok: true, data: store.importData(body.payload) })
+                const previous = store.readSettings()
+                const data = store.importData(body.payload)
+                applySettingsEffects(previous, store.readSettings())
+                writeJson(res, 200, { ok: true, data })
                 return
               }
               case 'notifications.ack': {
@@ -5640,7 +5868,11 @@ export function apply(ctx, config = {}) {
                 return
             }
           } catch (error) {
-            if (method.startsWith('external-study.')) {
+            if (error instanceof PlannerBackupError) {
+              writeJson(res, error.status, { ok: false, error: error.message })
+              return
+            }
+            if (method.startsWith('external-study.') || method.startsWith('study-group.')) {
               const detail = error instanceof ExternalStudyInputError ? error.message
                 : ['ENOENT', 'ENOTDIR'].includes(error?.code) ? '无法找到所选文件夹或其中的学习文件。'
                   : ['EPERM', 'EACCES'].includes(error?.code) ? '无法写入所选文件夹，请检查目录权限。' : null

@@ -9,11 +9,109 @@ const TEMPLATE_OPTIONS = [
 const TEMPLATE_ALIASES = { 'word-bank': 'list', outline: 'tree', 'outline-bank': 'bank' };
 const normalizeTemplate = (value) => TEMPLATE_ALIASES[value] || value;
 
+function studyLaneNodes(tasks, groups, showEmptyGroups = false) {
+  const byMember = new Map(groups.flatMap((group) => group.tasks.map((task) => [task.id, group])));
+  const parents = new Map();
+  const nodes = [];
+  for (const task of tasks) {
+    const group = byMember.get(task.id);
+    if (!group) {
+      nodes.push({ task });
+      continue;
+    }
+    if (!parents.has(group.id)) {
+      const branch = { group, children: [] };
+      parents.set(group.id, branch);
+      nodes.push(branch);
+    }
+    parents.get(group.id).children.push(task);
+  }
+  if (showEmptyGroups) {
+    for (const group of groups) if (!group.tasks.length) nodes.push({ group, children: [] });
+  }
+  return nodes;
+}
+
+function StudyGroups({ t, tasks, onReload, onError, overview = false, renderPlan }) {
+  const [groups, setGroups] = React.useState([]);
+  const [form, setForm] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const load = (active = () => true) => api('study-groups', undefined, { fresh: true })
+    .then((rows) => { if (active()) setGroups(rows); })
+    .catch((error) => { if (active()) onError(error.message); });
+  useVisibleRefresh(load, 30000, true, true);
+  const save = (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const route = form.id ? form.taskId !== undefined ? 'attach' : 'today' : 'create';
+    setBusy(true);
+    api('study-group.' + route, form, { timeout: 300000 })
+      .then((next) => {
+        setForm(null);
+        setGroups((current) => current.some((row) => row.id === next.id)
+          ? current.map((row) => row.id === next.id ? next : row) : [...current, next]);
+        onReload();
+      })
+      .catch((error) => onError(error.message))
+      .finally(() => setBusy(false));
+  };
+  const assigned = new Set(groups.flatMap((group) => group.tasks.map((task) => task.id)));
+  const group = form?.id && groups.find((row) => row.id === form.id);
+  const options = tasks.filter((task) => !assigned.has(task.id) && !task.missing);
+  const attaching = form?.taskId !== undefined;
+  if (overview && !groups.length) return null;
+  const controls = {
+    create: () => setForm({ title: '', root: '' }),
+    add: (row) => setForm({ id: row.id, taskId: '', externalManagement: false }),
+    choose: (row) => setForm({ id: row.id, taskIds: row.selectedTaskIds }),
+    hasOptions: options.length > 0,
+  };
+  return h(React.Fragment, null, renderPlan ? renderPlan(groups, controls) : h('section', { className: 'lp-card lp-study-section' },
+    h('div', { className: 'lp-group-head' }, h('strong', null, t('studyGroups'))),
+    groups.map((row) => h('details', { key: row.id, className: 'lp-field' },
+      h('summary', null, row.title, ' · ', row.selectedTaskIds.length
+        ? row.completed + '/' + row.selectedTaskIds.length + ' ' + t('studyDone')
+        : t('studyGroupUnplanned')),
+      row.tasks.map((task) => h('div', { className: 'lp-tree-row', key: task.id },
+        h('span', { className: 'lp-title' }, task.title),
+        task.dshOnly && h('span', { className: 'lp-badge' }, t(row.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly')),
+        h('span', { className: 'lp-meta' }, task.doneToday ? t('studyDone') :
+          t('studyNewLabel') + ' ' + task.answeredNew + '/' + task.targetNew + ' · ' +
+          t('studyReviewLabel') + ' ' + task.answeredReview + '/' + task.targetReview)))))),
+    form ? h(Modal, { title: t(!form.id ? 'studyGroupCreate' : attaching ? 'studyGroupAdd' : 'studyGroupChooseToday'),
+      onClose: () => { if (!busy) setForm(null); } },
+      h('form', { onSubmit: save },
+        !form.id ? h('div', { className: 'lp-field' },
+          dialogField(t('studyTaskTitle'), { value: form.title, required: true, disabled: busy,
+            onChange: (event) => setForm({ ...form, title: event.target.value }) }),
+          dialogField(t('studyExternalPath'), { value: form.root, required: true, disabled: busy,
+            onChange: (event) => setForm({ ...form, root: event.target.value }) }))
+          : attaching ? h('div', { className: 'lp-field' },
+            h('p', { className: 'lp-meta' }, t('studyGroupMigration')),
+            dialogSelect(t('studyExternalTask'), { value: form.taskId, disabled: busy,
+              options: [{ value: '', label: '—' }, ...options.map((task) => ({ value: task.id, label: task.title }))],
+              onChange: (taskId) => setForm({ ...form, taskId }) }),
+            h('label', { className: 'lp-tree-row' },
+              h('input', { type: 'checkbox', checked: form.externalManagement, disabled: busy,
+                onChange: (event) => setForm({ ...form, externalManagement: event.target.checked }) }),
+              t('studyGroupExternalManagement')))
+          : group?.tasks.map((task) => h('label', { key: task.id, className: 'lp-tree-row' },
+            h('input', { type: 'checkbox', checked: form.taskIds.includes(task.id),
+              disabled: busy || ((task.scheduled || task.missing) && !form.taskIds.includes(task.id)),
+              onChange: (event) => setForm({ ...form, taskIds: event.target.checked ? [...form.taskIds, task.id] : form.taskIds.filter((id) => id !== task.id) }) }),
+            task.title)),
+        h(DialogActions, null,
+          h('button', { type: 'submit', className: 'lp-btn', disabled: busy || (attaching && !form.taskId) },
+            t(busy ? 'loading' : 'save'))))) : null,
+  );
+}
+
 function StudyPlanTab(props) {
   const t = props.t;
   const data = props.data || { subjects: [], topics: [], plan: [] };
   const [draft, setDraft] = React.useState('');
   const [collapsedSubjects, setCollapsedSubjects] = React.useState(new Set());
+  const [collapsedBranches, setCollapsedBranches] = React.useState(new Set());
   const [showSubjectAdd, setShowSubjectAdd] = React.useState(false);
   const drag = React.useRef(null);
   const [dropTarget, setDropTarget] = React.useState('');
@@ -92,7 +190,8 @@ function StudyPlanTab(props) {
   const openTask = (task) => {
     setEditingTask(task);
     setTaskForm({ title: task.title, workspacePath: task.workspacePath, template: normalizeTemplate(task.template),
-      grading: task.grading || 'neutral', subjectId: task.subjectId || '', dailyNew: task.dailyNew ?? 5, dailyReview: task.dailyReview ?? 10 });
+      grading: task.grading || 'neutral', subjectId: task.subjectId || '', dailyNew: task.dailyNew ?? 5, dailyReview: task.dailyReview ?? 10,
+      externalManagement: Boolean(task.parentGroupId && !task.dshOnly) });
     setTaskShelf((task.materials || []).map((one) => one.id));
   };
   const saveTask = () => {
@@ -109,6 +208,12 @@ function StudyPlanTab(props) {
       },
     })
       .then(() => api('studytask.materials', { id: editingTask.id, shelfIds: taskShelf }))
+      .then(() => {
+        if (editingTask.parentGroupId && taskForm.externalManagement !== !editingTask.dshOnly) {
+          return api('study-group.management', { id: editingTask.parentGroupId, taskId: editingTask.id,
+            externalManagement: taskForm.externalManagement });
+        }
+      })
       .then(() => {
         setEditingTask(null);
         return reloadTasks(true);
@@ -208,7 +313,7 @@ function StudyPlanTab(props) {
     onClick: (event) => { if (event.detail === 0) action(); },
   }, value);
 
-  const renderTask = (task) => {
+  const renderTask = (task, group) => {
     const state = taskState(task);
     const schedule = state === 'todo' ? (task.scheduledAt ?
       toLocalInput(task.scheduledAt).replace('T', ' ') : t('studyUnscheduledStart')) : null;
@@ -225,7 +330,9 @@ function StudyPlanTab(props) {
           schedule || (t('studyNewLabel') + ' ' + (task.answeredNew || 0) + '/' + (task.targetNew || 0) +
             ' · ' + t('studyReviewLabel') + ' ' + (task.answeredReview || 0) + '/' + (task.targetReview || 0)),
           task.missing ? h('span', { className: 'lp-badge' }, t('studyTaskMissing')) : null)),
-      task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' }, t('studyExternalLabel')) : null,
+      task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' },
+        t(task.dshOnly ? (group?.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly')
+          : task.shared ? 'studyExternalShared' : 'studyExternalLabel')) : null,
       h('span', { className: 'lp-actions lp-study-actions' },
         state === 'done' ? null : h('button', {
           className: 'lp-mini', type: 'button', title: t(state === 'todo' ? 'studySetStart' : 'studySchedule'),
@@ -317,19 +424,53 @@ function StudyPlanTab(props) {
           editTitle(task.title, () => openTask(task)),
           h('span', { className: 'lp-meta' }, t('col' + ({ todo: 'Todo', doing: 'Doing', done: 'Done' }[taskState(task)])))))) : null);
   };
+  const renderLane = (rows, groups, controls, lane, empty) => {
+    const nodes = studyLaneNodes(rows, groups, lane === 'active');
+    if (!nodes.length) return h('div', { className: 'lp-empty' }, empty);
+    return nodes.map(({ task, group, children }) => {
+      if (task) return renderTask(task);
+      const key = lane + ':' + group.id;
+      const open = !collapsedBranches.has(key);
+      return h('div', { key, className: 'lp-study-branch' },
+        h('div', { className: 'lp-tree-row lp-study-branch-head' },
+          h('button', { className: 'lp-btn-ghost lp-study-branch-toggle', type: 'button', 'aria-expanded': open,
+            onClick: () => setCollapsedBranches((current) => {
+              const next = new Set(current);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              return next;
+            }) },
+            h('span', { 'aria-hidden': true }, open ? '▾' : '▸'),
+            h('span', { className: 'lp-title' }, group.title),
+            h('span', { className: 'lp-meta' }, children.length)),
+          lane !== 'done' && h('div', { className: 'lp-study-branch-actions' },
+            h('button', { type: 'button', className: 'lp-btn-ghost', disabled: !controls.hasOptions,
+              onClick: () => controls.add(group) }, t('studyGroupAdd')),
+            h('button', { type: 'button', className: 'lp-btn-ghost',
+              onClick: () => controls.choose(group) }, t('studyGroupChooseToday')))),
+        open && children.length > 0 && h('div', { className: 'lp-children lp-study-branch-children' }, children.map((child) => renderTask(child, group))));
+    });
+  };
   return h(
     'div',
     { className: 'lp-body lp-study-planner' },
-    h('div', { className: 'lp-study-planner-grid' },
+    h(StudyGroups, { t, tasks, onReload: () => { reloadTasks(true); props.onReload(); }, onError: props.onError,
+      renderPlan: (groups, controls) => h(React.Fragment, null,
+        h('div', { className: 'lp-study-planner-grid' },
       h('section', { className: 'lp-card lp-study-section', ...dropZone('active') },
         sectionTitle(t('studyTaskList'), active.length,
-          h('button', { className: 'lp-btn', type: 'button', onClick: () => setShowNew(true) }, '+ ' + t('studyTaskAdd'))),
+          h('div', { className: 'lp-study-branch-actions' },
+            h('button', { className: 'lp-btn-ghost', type: 'button', onClick: controls.create }, '+ ' + t('studyGroupCreate')),
+            h('button', { className: 'lp-btn', type: 'button', onClick: () => setShowNew(true) }, '+ ' + t('studyTaskAdd')))),
         weekMinutes !== null ? h('div', { className: 'lp-meta lp-study-lane-meta' }, t('studyWeekPlan').replace('{n}', weekMinutes)) : null,
-        active.length ? active.map(renderTask) : h('div', { className: 'lp-empty' }, t('studyNoActive'))),
+        renderLane(active, groups, controls, 'active', t('studyNoActive'))),
       h('section', { className: 'lp-card lp-study-section', ...dropZone('future') },
         sectionTitle(t('studyUpcoming'), future.length),
         weekMinutes !== null ? h('div', { className: 'lp-meta lp-study-lane-meta lp-study-lane-spacer', 'aria-hidden': true }) : null,
-        future.length ? future.map(renderTask) : h('div', { className: 'lp-empty' }, t('studyDropFuture')))),
+        renderLane(future, groups, controls, 'future', t('studyDropFuture')))),
+        done.length ? h('details', { className: 'lp-study-section lp-card' },
+          h('summary', null, t('studyTaskDoneToday') + ' · ' + done.length), renderLane(done, groups, controls, 'done')) : null),
+    }),
     h('section', { className: 'lp-card lp-study-section' },
       sectionTitle(t('studySubjects'), data.subjects.length, h('button', {
         className: 'lp-btn-ghost', type: 'button', 'aria-expanded': showSubjectAdd,
@@ -342,8 +483,6 @@ function StudyPlanTab(props) {
         }),
         h('button', { className: 'lp-btn', type: 'submit' }, t('addButton'))) : null,
       data.subjects.length ? data.subjects.map(renderSubject) : h('div', { className: 'lp-empty' }, t('studyNoSubject'))),
-    done.length ? h('details', { className: 'lp-study-section lp-card' },
-      h('summary', null, t('studyTaskDoneToday') + ' · ' + done.length), done.map(renderTask)) : null,
     upcoming.length ? h('details', { className: 'lp-study-section lp-card' },
       h('summary', null, t('studyExistingPlans')),
       upcoming.map((entry) => h('label', { key: entry.id, className: 'lp-study-link' },
@@ -375,7 +514,7 @@ function StudyPlanTab(props) {
         value: taskForm.title,
         onChange: (event) => setTaskForm({ ...taskForm, title: event.target.value }),
       }),
-      dialogField(t(editingTask.externalWorkspaceId ? 'studyTabExternal' : 'studyTaskPath'), {
+      dialogField(t(editingTask.externalWorkspaceId && !editingTask.parentGroupId ? 'studyTabExternal' : 'studyTaskPath'), {
         value: taskForm.workspacePath,
         readOnly: Boolean(editingTask.externalWorkspaceId),
         onChange: (event) => setTaskForm({ ...taskForm, workspacePath: event.target.value }),
@@ -404,6 +543,10 @@ function StudyPlanTab(props) {
         }),
       ) : null,
       h(DialogDisclosure, { title: t('studyTaskLinks') },
+        editingTask.parentGroupId ? h('label', { className: 'lp-tree-row' },
+          h('input', { type: 'checkbox', checked: taskForm.externalManagement,
+            onChange: (event) => setTaskForm({ ...taskForm, externalManagement: event.target.checked }) }),
+          t('studyGroupExternalManagement')) : null,
         dialogSelect(t('studySubjects'), {
           value: taskForm.subjectId,
           onChange: (subjectId) => setTaskForm({ ...taskForm, subjectId }),

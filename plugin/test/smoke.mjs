@@ -9,9 +9,10 @@ import { mkdtemp, mkdir } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { rejects } from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
-import { shouldRefreshCalendar } from '../src/host/calendar-advice.js'
+import { calendarWithWeather, shouldRefreshCalendar, shouldRetryWeather } from '../src/host/calendar-advice.js'
 import { macNotificationScript, sendWindowsToast } from '../src/host/system-notifications.js'
 
 const home = await mkdtemp(join(process.env.LIFE_PLANNER_TEST_ROOT || tmpdir(), 'life-planner-smoke-'))
@@ -56,6 +57,7 @@ const ctx = {
   // the page see 404s after a restart.
   get(key) {
     if (key === 'agents') return { get: (id) => id === 'study-active' ? { session: { id, preset: 'study-teach' } } : undefined }
+    if (key === 'sessions') return { get: (id) => id === 'study-dormant' ? { id, preset: 'study-teach' } : undefined }
     if (key === 'agentPresets') return { presetForSession: (session) => session.preset }
     return undefined
   },
@@ -107,7 +109,7 @@ const call = async (name, args) => clone(await tools.get(name).definition.execut
 
 const gate = (name, sessionId) => tools.get(name).options.when({ agent: { id: sessionId } })
 
-assert(tools.size === 43, `expected 43 registered tools, got ${tools.size}`)
+assert(tools.size === 47, `expected 47 registered tools, got ${tools.size}`)
 assert(tools.has('item_add') && tools.has('planner_overview') && tools.has('study_answer'), 'key tools are registered')
 assert(gate('item_add', 'session-a') === false, 'gate is closed before the session switch is on')
 
@@ -180,9 +182,9 @@ function makeRes() {
   return res
 }
 
-async function request(method, path, body, peer) {
+async function request(method, path, body, peer, route = routes[0]) {
   const res = makeRes()
-  await routes[0].handler(makeReq(method, path, body), res, peer)
+  await route.handler(makeReq(method, path, body), res, peer)
   let json = null
   try {
     json = res.body ? JSON.parse(res.body) : null
@@ -445,18 +447,18 @@ await request('POST', '/life-planner/api/notifications.ack', {
 const afterAck = await request('GET', '/life-planner/api/notifications')
 assert(afterAck.json.data.length === 0, 'acking clears delivered reminders')
 
-// An undelivered reminder is kept even when it is old: only repeats are dropped.
+// Closing the panel for several hours does not lose a still relevant reminder.
 const staleDb = new DatabaseSync(dbPath)
 staleDb
   .prepare(
-    "INSERT INTO notifications (id,item_id,title,due_at,kind,priority,created_at,delivered_at) VALUES ('stale-1','x','旧提醒',NULL,'short',5,?,NULL)",
+    "INSERT INTO notifications (id,item_id,title,due_at,kind,priority,created_at,delivered_at) VALUES ('stale-1',?,'旧提醒',?,'short',5,?,NULL)",
   )
-  .run(new Date(Date.now() - 3 * 3600000).toISOString())
+  .run(soon.json.data.id, soon.json.data.dueAt, new Date(Date.now() - 3 * 3600000).toISOString())
 staleDb.close()
 const afterStale = await request('GET', '/life-planner/api/notifications')
 assert(
   afterStale.json.data.some((note) => note.id === 'stale-1'),
-  'an old reminder is still delivered, not dropped',
+  'an older reminder still appears if its deadline and task state still match',
 )
 
 // A task without a due date still enters the reminder cycle.
@@ -838,6 +840,25 @@ await beat('study-active', 'test', false, new Date(beatTime + 30000).toISOString
 const habits = (await request('GET', '/life-planner/api/habits')).json.data
 assert(habits.sessions[0].seconds === 30 && habits.sessions.length === 1, 'focused session time is charged once, including its last partial interval')
 assert(!('legacyDays' in habits), 'the habit panel omits legacy panel-timing statistics')
+const dormant = await request('GET', '/life-planner/api/session?sessionId=study-dormant')
+assert(dormant.json.data.studyTracking && !dormant.json.data.studyTrackingPending, 'study mode is recognized while its agent is dormant')
+assert((await request('GET', '/life-planner/api/session?sessionId=not-loaded')).json.data.studyTrackingPending,
+  'the client can recheck classification when the host has not loaded the session yet')
+const activityBoundary = new Date(2026, 10, 27, 4).getTime()
+const spanReport = (spans) => request('POST', '/life-planner/api/habit.beat', {
+  sessionId: 'study-dormant', spans, at: new Date(activityBoundary + 60000).toISOString(),
+})
+const overnightActivity = { from: activityBoundary - 1250, to: activityBoundary + 3250 }
+assert((await spanReport([overnightActivity])).json.data.recorded, 'a span carries its actual time even when received after a long delay')
+assert(!(await spanReport([overnightActivity])).json.data.recorded, 'retrying the same span is idempotent')
+await spanReport([{ from: activityBoundary + 2500, to: activityBoundary + 10250 }, { from: activityBoundary + 12000, to: activityBoundary + 13250 }])
+const activityDb = new DatabaseSync(dbPath, { readOnly: true })
+const activityRows = activityDb.prepare('SELECT day,hour,seconds,segments FROM study_activity WHERE session_id=? ORDER BY day,hour').all('study-dormant')
+activityDb.close()
+assert(activityRows.length === 2 && activityRows[0].day === '2026-11-26' && activityRows[0].hour === 3 &&
+  activityRows[0].seconds === 1.25 && activityRows[1].day === '2026-11-27' && activityRows[1].hour === 4 &&
+  activityRows[1].seconds === 11.5 && activityRows[1].segments === 1,
+  'overlaps count once, separate visits create a segment, and the 04:00 cutoff preserves fractional seconds')
 const localTip = await request('GET', '/life-planner/api/tip')
 assert(localTip.json.data.source === 'local' && localTip.json.data.day === todayKey, 'offline advice uses the study day and does not call a model')
 const regionTip = await request('POST', '/life-planner/api/tip.settings', { region: '上海', automatic: false })
@@ -878,6 +899,16 @@ const outsideImport = await call('study_import_material', {
   taskId: earlyTaskId,
 })
 assert(outsideImport.copied === true, 'an outside folder is copied into learning/materials')
+const sameNameDir = join(home, 'another-edition', 'outside-notes')
+await mkdir(sameNameDir, { recursive: true })
+const { writeFile: writeFixtureFile, readFile: readFixtureFile } = await import('node:fs/promises')
+await writeFixtureFile(join(sameNameDir, 'note.txt'), 'second edition')
+const sameNameShelf = (await request('POST', '/life-planner/api/shelf.add', { kind: 'dir', path: sameNameDir })).json.data
+const secondImport = await call('study_import_material', { shelfId: sameNameShelf.id, taskId: earlyTaskId })
+assert(secondImport.relative !== outsideImport.relative &&
+  await readFixtureFile(join(outsideImport.target, 'note.txt'), 'utf8') === 'hi' &&
+  await readFixtureFile(join(secondImport.target, 'note.txt'), 'utf8') === 'second edition',
+  'same-name editions keep distinct copies in the learning workspace')
 
 
 console.log('\nsmoke test passed')
@@ -1117,7 +1148,10 @@ assert(learnRow && learnRow.targetNew === 2 && learnRow.targetReview === 3, 'the
 
 const progressBefore = await call('study_progress', { taskId: learnTask.id, days: 7 })
 assert(progressBefore.history.length === 7, 'study_progress returns one row per day')
-assert(progressBefore.history[6].day === progressBefore.history[6].day, 'history is ordered oldest to newest')
+assert(progressBefore.history.every((entry, index) => index === 0 || progressBefore.history[index - 1].day < entry.day),
+  'history is ordered oldest to newest')
+assert(progressBefore.trackedDays === 1 && progressBefore.history.slice(0, -1).every((entry) => !entry.tracked),
+  'days before task registration do not count as failures')
 
 const quiz = await call('study_next_questions', { taskId: learnTask.id, count: 5 })
 const newItem = quiz.questions.find((entry) => entry.itemId === 'new-1')
@@ -1208,6 +1242,8 @@ const emptyTask = await call('study_register_task', {
   template: 'word-bank',
 })
 const emptyAsk = await call('study_next_questions', { taskId: emptyTask.id, count: 5 })
+const masteredPick = await call('study_next_questions', { taskId: emptyTask.id, itemIds: ['done-1'] })
+assert(masteredPick.questions.length === 0, 'a focused round also excludes mastered items')
 assert(emptyAsk.questions.length === 0 && emptyAsk.poolNew === 0, 'an exhausted pool returns no questions')
 assert(emptyAsk.finishedToday === true, 'an exhausted pool closes the day automatically')
 
@@ -1326,6 +1362,15 @@ const bankTask = await call('study_register_task', {
 })
 assert(bankTask.template === 'bank', 'the question-bank template is stored under its canonical name')
 const bankQuiz = await call('study_next_questions', { taskId: bankTask.id, count: 5, newCount: 1, reviewCount: 2 })
+const focusedQuiz = await call('study_next_questions', {
+  taskId: bankTask.id, count: 1, newCount: 0, itemIds: ['q2', 'absent', 'q1', 'q2'],
+})
+assert(focusedQuiz.questions.map((q) => q.itemId).join(',') === 'q2,q1' &&
+  !focusedQuiz.questions[0].isNew && focusedQuiz.questions[1].isNew &&
+  focusedQuiz.questions.every((q) => q.answerId), 'a focused lesson preserves item order, actual pools and answer receipts')
+const missingPick = await call('study_next_questions', { taskId: bankTask.id, itemIds: ['absent'] })
+assert(missingPick.questions.length === 0 && !missingPick.finishedToday && missingPick.poolNew > 0,
+  'no matches in a focused lesson neither fills with unrelated items nor finishes a nonempty course')
 assert(bankQuiz.kind === 'bank', 'a question-bank knowledge base is asked from its questions table')
 assert(bankQuiz.questions.length === 3 && new Set(bankQuiz.questions.map((item) => item.itemId)).size === 3,
   'a short review pool never repeats questions to fill the round')
@@ -1401,6 +1446,10 @@ assert((await get('snapshot')).json.data.items.find((item) => item.id === bankTa
 await post('item.board', { id: bankTask.itemId, column: 'todo' })
 assert((await get('study-tasks')).json.data.find((row) => row.id === bankTask.id).state === 'todo',
   'board postponement moves the study task to future arrangements')
+let scheduledNativeAnswer
+try { await call('study_answer', { taskId: bankTask.id, itemId: 'q2', verdict: 'correct', answerId: focusedQuiz.questions[0].answerId }) }
+catch (error) { scheduledNativeAnswer = error }
+assert(scheduledNativeAnswer?.message.includes('未来安排'), 'a retained native question cannot create progress while its task is postponed')
 await post('item.board', { id: bankTask.itemId, column: 'doing' })
 assert((await get('study-tasks')).json.data.find((row) => row.id === bankTask.id).state === 'doing',
   'starting a study task from the board clears its schedule')
@@ -1503,10 +1552,33 @@ assert(!shouldRefreshCalendar(beforeNoon, '2026-11-27', cachedCalendar, true) &&
   shouldRefreshCalendar(noon, '2026-11-27', cachedCalendar, true), 'calendar advice refreshes at noon')
 assert(!shouldRefreshCalendar(noon, '2026-11-27', { autoDay: '2026-11-27' }, true) &&
   !shouldRefreshCalendar(noon, '2026-11-27', cachedCalendar, false), 'calendar refresh runs once per day and respects manual mode')
+const failedAtNoon = { autoDay: '2026-11-27', weatherAttemptAt: noon.toISOString(), days: { '2026-11-27': { weather: null } } }
+assert(!shouldRetryWeather(noon, '2026-11-27', failedAtNoon, true) &&
+  shouldRetryWeather(new Date(+noon + 5 * 60_000), '2026-11-27', failedAtNoon, true) &&
+  !shouldRetryWeather(new Date(+noon + 5 * 60_000), '2026-11-27', failedAtNoon, false),
+  'missing weather retries after five minutes independently of the noon advice and respects manual mode')
+const calendarDay = '2026-11-27'
+const region = { label: 'Example City', country: 'CN', latitude: 32, longitude: 118 }
+const cachedNoon = { ...failedAtNoon, region, adviceDay: calendarDay, updatedAt: noon.toISOString(),
+  advice: { top: 'Keep existing plan', due: 3 }, days: { [calendarDay]: { holiday: { name: 'Local day' } } } }
+const retryClock = new Date(+noon + 5 * 60_000)
+const repairedWeather = calendarWithWeather(cachedNoon, '', {
+  region, days: { [calendarDay]: { weather: { wmoCode: 63 } } },
+}, retryClock, calendarDay)
+assert(repairedWeather.advice.top === cachedNoon.advice.top && repairedWeather.advice.weatherAdvice === 'rain' &&
+  repairedWeather.days[calendarDay].holiday.name === 'Local day' && repairedWeather.updatedAt === cachedNoon.updatedAt,
+  'recovering weather updates only the advice weather segment and preserves the noon timestamp and planning advice')
+const anotherCity = calendarWithWeather(repairedWeather, '', {
+  region: { ...region, label: 'Other City', latitude: 39 }, days: { [calendarDay]: { weather: null } }, error: 'timeout',
+}, retryClock, calendarDay)
+assert(!anotherCity.days[calendarDay].weather && !anotherCity.days[calendarDay].holiday && !anotherCity.advice.weatherAdvice,
+  'a failing location change never uses another city’s cached weather or holiday')
 
 const realFetch = globalThis.fetch
 let geocodings = 0
 let forecasts = 0
+let holdHoliday
+let failedForecast = false
 globalThis.fetch = async (input) => {
   const url = new URL(input)
   if (url.hostname === 'geocoding-api.open-meteo.com') {
@@ -1515,11 +1587,15 @@ globalThis.fetch = async (input) => {
   }
   if (url.hostname === 'api.open-meteo.com') {
     forecasts += 1
+    if (failedForecast) return new Response(null, { status: 503 })
     const dates = [url.searchParams.get('start_date'), url.searchParams.get('end_date')]
     return Response.json({ daily: { time: dates, weather_code: [63, 0], temperature_2m_min: [4, 8],
-      temperature_2m_max: [13, 17], precipitation_probability_max: [84, 5] } })
+      temperature_2m_max: [13, 17], precipitation_probability_max: [84, 5], sunrise: [24, null] } })
   }
-  if (url.hostname === 'timor.tech') return Response.json({ code: 0, type: { type: 0, name: '工作日' } })
+  if (url.hostname === 'timor.tech') {
+    await holdHoliday
+    return Response.json({ code: 0, type: { type: 0, name: '工作日' } })
+  }
   throw new Error('unexpected fetch: ' + url.hostname)
 }
 const waitForCalendar = async () => {
@@ -1560,6 +1636,30 @@ try {
     'the lock still allows an explicit change to a new city')
   assert((await get('tip')).json.data.region === '杭州',
     'the learning advice shares the latest region even when model generation is off')
+  let releaseHoliday
+  holdHoliday = new Promise((resolve) => { releaseHoliday = resolve })
+  await post('settings.save', { adviceRegion: '合成地区' })
+  try {
+    let early
+    for (let attempt = 0; attempt < 20; attempt++) {
+      early = (await get('calendar.context')).json.data
+      if (early.weather) break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert(early.weather?.maxC === 13 && !early.weatherUpdating && early.updating,
+      'weather is visible as soon as it arrives even while the holiday service is still pending')
+  } finally { releaseHoliday() }
+  await waitForCalendar()
+  failedForecast = true
+  await post('settings.save', { adviceRegion: '合成失败地区' })
+  const failedContext = await waitForCalendar()
+  assert(!failedContext.weather && failedContext.weatherError === 'http-503' &&
+    failedContext.holiday && failedContext.advice?.top === planningTitle,
+    'an upstream failure remains visible even when holidays and planning guidance were updated')
+  failedForecast = false
+  await post('calendar.refresh', {})
+  const recovered = await waitForCalendar()
+  assert(recovered.weather?.wmoCode === 63 && !recovered.weatherError, 'a fresh request fills an earlier weather failure')
 } finally {
   globalThis.fetch = realFetch
 }
@@ -1569,7 +1669,7 @@ const oldWorkspaceRoot = join(home, '原学习目录')
 await mkdir(workspaceRoot)
 await mkdir(join(oldWorkspaceRoot, 'learning', 'materials'), { recursive: true })
 const { readFile: readExternalFile, writeFile: writeExternalFile, rename: renameExternalFolder } = await import('node:fs/promises')
-const { spawnSync: runExternalNode } = await import('node:child_process')
+const { spawnSync: runExternalNode, spawn: startExternalNode } = await import('node:child_process')
 const { studyDayInZone } = await import('../src/host/study-workspace-protocol.mjs')
 const originalRules = '# Existing project rules\r\n\r\nPreserve this text.\r\n'
 await writeExternalFile(join(workspaceRoot, 'AGENTS.md'), originalRules)
@@ -1632,6 +1732,7 @@ externalTool(workspaceRoot, ['claim', 'Antigravity'])
 const resumedRound = externalTool(workspaceRoot, ['next', '1'])
 assert(resumedRound.resumed && resumedRound.roundId === openedRound.roundId, 'a second Agent resumes the outstanding round from the same directory')
 const selection = [{ itemId: 'new-question', verdict: 'partial', reason: '混淆两个条件', memoryTip: '先回忆第一条，再区分第二条' }]
+selection[0].presentedQuestion = '完整合成题干\n请选出符合条件的一项。\nA. 甲\nB. 乙'
 assert(externalTool(workspaceRoot, ['answer', openedRound.roundId, '-'], selection).recorded === 1 &&
   externalTool(workspaceRoot, ['answer', openedRound.roundId, '-'], selection).recorded === 0, 'saving the same round again does not regrade an answer')
 const beforeExternalSync = (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id)
@@ -1646,6 +1747,7 @@ const externalMirror = (await get('snapshot')).json.data.items.find((item) => it
 assert(externalTask.doneToday && externalMirror.derived.boardColumn === 'done', 'external progress completes the same work tree and board task')
 const externalMistakes = (await get('mistakes')).json.data.filter((item) => item.taskId === oldTask.id)
 assert(externalMistakes.length === 1 && externalMistakes[0].question.includes('完整合成题干\n') &&
+  externalMistakes[0].question === selection[0].presentedQuestion &&
   externalMistakes[0].memoryTip === selection[0].memoryTip && externalMistakes[0].sources[0].pdfPage === 18 &&
   externalMistakes[0].sources[0].bookPage === '12', 'external mistakes have a single complete question, recall cue and verified source')
 assert(studyDayInZone(new Date('2026-11-28T19:59:59Z'), 'Asia/Shanghai') === '2026-11-28' &&
@@ -1699,6 +1801,459 @@ await post('external-study.sync', {})
 assert((await get('study-time')).json.data.days.find((row) => row.day === unplanned.day).planned === 38 &&
   (await get('study-tasks')).json.data.find((row) => row.id === freshImport.json.data.taskId).answeredNew === 1,
   'a fresh workspace syncs its first learning progress and fills an unplanned day')
+
+const lessonCards = externalTool(freshWorkspace, ['add', '-'], [
+  { kind: 'card', prompt: 'Lesson A', answer: 'First idea' },
+  { kind: 'card', prompt: 'Lesson B', answer: 'Second idea' },
+])
+const lessonIds = [...lessonCards.ids].reverse()
+const lessonRound = externalTool(freshWorkspace, ['pick', '-'], lessonIds)
+assert(lessonRound.questions.map((q) => q.itemId).join(',') === lessonIds.join(',') &&
+  externalTool(freshWorkspace, ['status']).pendingEvents === 0, 'selecting a two-item lesson does not record study progress')
+const firstSubmission = [{ itemId: lessonIds[0], verdict: 'correct' }]
+const part = externalTool(freshWorkspace, ['answer', lessonRound.roundId, '-'], firstSubmission)
+const resumedLesson = externalTool(freshWorkspace, ['pick', '-'], [newCard.ids[0]])
+assert(part.recorded === 1 && !part.finished && resumedLesson.roundId === lessonRound.roundId && resumedLesson.resumed &&
+  resumedLesson.questions.length === 1 && resumedLesson.questions[0].itemId === lessonIds[1],
+  'a different requested topic resumes only the unanswered item of an existing lesson')
+const agentsPath = join(freshWorkspace, 'AGENTS.md')
+const kitPath = join(freshWorkspace, '.dsh-study', 'study.mjs')
+const lessonDbPath = join(freshWorkspace, 'learning', 'knowledge.db')
+await writeExternalFile(agentsPath, '# Custom project rules\r\n\r\n<!-- BEGIN DSH LEARNING PRESET -->\nold kit instructions\n<!-- END DSH LEARNING PRESET -->\n\nKeep this trailing note.\n')
+await writeExternalFile(kitPath, '// old tool\n')
+const savedKnowledge = await readExternalFile(lessonDbPath)
+const configPath = join(freshWorkspace, '.dsh-study', 'workspace.json')
+const savedConfig = await readExternalFile(configPath)
+const upgrade = { path: freshWorkspace, refreshId: freshImport.json.data.id }
+const upgradePreview = (await post('external-study.preview', upgrade)).json.data
+assert(upgradePreview.needsApproval && upgradePreview.preview.includes('study.mjs pick') &&
+  (await post('external-study.attach', { ...upgrade, revision: upgradePreview.revision })).status === 400,
+  'updating a registered preset shows the new instructions before applying')
+const priorInstructions = await readExternalFile(agentsPath, 'utf8')
+await writeExternalFile(agentsPath, priorInstructions + 'Another local note.\n')
+assert((await post('external-study.attach', { ...upgrade, revision: upgradePreview.revision, append: true })).status === 400 &&
+  await readExternalFile(kitPath, 'utf8') === '// old tool\n', 'stale update previews leave the installed kit untouched')
+const latestPreview = (await post('external-study.preview', upgrade)).json.data
+const upgraded = await post('external-study.attach', { ...upgrade, revision: latestPreview.revision, append: true })
+assert(upgraded.json.data.id === freshImport.json.data.id &&
+  (await readExternalFile(lessonDbPath)).equals(savedKnowledge) &&
+  (await readExternalFile(configPath)).equals(savedConfig) &&
+  (await readExternalFile(agentsPath, 'utf8')).startsWith('# Custom project rules\r\n') &&
+  (await readExternalFile(agentsPath, 'utf8')).endsWith('Keep this trailing note.\nAnother local note.\n') &&
+  externalTool(freshWorkspace, ['next', '2']).questions[0].itemId === lessonIds[1],
+  'a registered workspace upgrades in place and keeps custom text, config, knowledge and the open round')
+assert(externalTool(freshWorkspace, ['answer', lessonRound.roundId, '-'], firstSubmission).recorded === 0 &&
+  externalTool(freshWorkspace, ['status']).pendingEvents === 1, 'retrying an answer does not create a second pending event')
+await post('external-study.sync', {})
+assert(externalTool(freshWorkspace, ['status']).pendingEvents === 0 &&
+  (await get('study-tasks')).json.data.find((row) => row.id === freshImport.json.data.taskId).answeredNew === 2,
+  'the host imports only the submitted part of a lesson')
+const activeLessonTask = (await get('study-tasks')).json.data.find((row) => row.id === freshImport.json.data.taskId)
+await post('item.board', { id: activeLessonTask.itemId, column: 'todo' })
+const blockedPick = runExternalNode(process.execPath, [kitPath, 'next', '2'], { cwd: freshWorkspace, encoding: 'utf8', windowsHide: true })
+assert(externalTool(freshWorkspace, ['status']).scheduled && blockedPick.status !== 0 &&
+  /scheduled for later/.test(blockedPick.stderr), 'moving a task on the board immediately pauses even an existing external round')
+await post('item.board', { id: activeLessonTask.itemId, column: 'doing' })
+assert(!externalTool(freshWorkspace, ['status']).scheduled &&
+  externalTool(freshWorkspace, ['next', '2']).roundId === lessonRound.roundId, 'starting the task returns the same unfinished round')
+const ended = externalTool(freshWorkspace, ['end-round', lessonRound.roundId])
+assert(ended.skipped === 1 && externalTool(freshWorkspace, ['status']).pendingEvents === 0 &&
+  externalTool(freshWorkspace, ['pick', '-'], [newCard.ids[0]]).roundId !== lessonRound.roundId,
+  'ending a round closes only the remaining questions without creating progress')
+const restDay = (await get('study-time')).json.data.days.find((row) => row.planned === null).day
+externalTool(freshWorkspace, ['week', '-'], [{ day: restDay, minutes: 0 }])
+await post('external-study.sync', {})
+assert((await get('study-time')).json.data.days.some((row) => row.day === restDay && row.planned === 0),
+  'a confirmed external rest day is synchronized as zero minutes')
+const earlierBank = new DatabaseSync(join(workspaceMoved, 'learning', 'knowledge.db'))
+earlierBank.exec(`
+  CREATE TABLE chapters(id TEXT PRIMARY KEY, title TEXT);
+  CREATE TABLE points(id TEXT PRIMARY KEY, chapter_id TEXT, title TEXT, detail TEXT, proficiency INTEGER DEFAULT 4, updated_at TEXT);
+  INSERT INTO chapters VALUES ('ch-a','Edition A'),('ch-b','Edition B');
+  INSERT INTO points VALUES ('legacy','ch-a','Same term','A legacy explanation',7,NULL);
+`)
+earlierBank.close()
+const reattach = { path: workspaceMoved, taskId: oldTask.id }
+const reattachPreview = (await post('external-study.preview', reattach)).json.data
+assert((await post('external-study.attach', { ...reattach, revision: reattachPreview.revision })).status === 200,
+  'a disconnected legacy folder can be reopened with its existing task')
+const samePoint = { kind: 'point', prompt: 'Same term' }
+const chapterImport = externalTool(workspaceMoved, ['add', '-'], [
+  { ...samePoint, chapterId: 'ch-a', answer: 'Edition A explanation' },
+  { ...samePoint, chapterId: 'ch-b', answer: 'Edition B explanation' },
+])
+const checkedLegacyBank = new DatabaseSync(join(workspaceMoved, 'learning', 'knowledge.db'), { readOnly: true })
+const sameTitleRows = checkedLegacyBank.prepare('SELECT chapter_id,proficiency FROM points ORDER BY chapter_id').all()
+checkedLegacyBank.close()
+assert(chapterImport.ids[0] === 'legacy' && chapterImport.ids[1] !== 'legacy' &&
+  sameTitleRows.map((row) => [row.chapter_id, row.proficiency].join(':')).join(',') === 'ch-a:7,ch-b:4',
+  'incremental imports keep the old ID and mastery in one chapter and a distinct item in the other')
+
+// Reproduce the queue failures with an injected sender, without OS toasts.
+const { createReminderQueue } = await import('../src/host/reminder-queue.js')
+const retryTask = (await post('item.add', { title: 'Isolated reminder retry' })).json.data
+const queueDb = new DatabaseSync(dbPath)
+const previousQueueIds = queueDb.prepare('SELECT id FROM notifications').all()
+for (const { id } of previousQueueIds) queueDb.prepare('UPDATE notifications SET host_notified=1,delivered_at=? WHERE id=?').run(new Date().toISOString(), id)
+let accepted = false
+let deliveries = 0
+let queueId = 0
+const queue = createReminderQueue(queueDb, { readSettings: () => ({}), newId: () => `test-queue-${++queueId}`,
+  send: async () => { deliveries++; return { sent: accepted } } })
+const attemptAt = new Date()
+queue.enqueue(retryTask, attemptAt, 'long')
+for (let attempt = 0; attempt < 3; attempt++) await queue.deliver(attemptAt)
+assert(deliveries === 3 && !queue.waiting(retryTask.id, attemptAt) && queue.pending(attemptAt).some((note) => note.browserFallback),
+  'exhausted OS attempts allow a new scheduled cycle and retain a browser fallback until then')
+accepted = true
+queue.enqueue(retryTask, new Date(attemptAt.getTime() + 60_000), 'long')
+await queue.deliver(new Date(attemptAt.getTime() + 60_000))
+assert(deliveries === 4 && queue.pending(attemptAt).filter((note) => note.itemId === retryTask.id).length === 1,
+  'a recovered system receives one fresh reminder without a duplicate browser fallback')
+queue.enqueue(retryTask, attemptAt, 'long')
+await post('item.complete', { id: retryTask.id })
+await post('item.complete', { id: retryTask.id, done: false })
+await queue.deliver(attemptAt)
+assert(deliveries === 4 && !queue.pending(attemptAt).some((note) => note.itemId === retryTask.id),
+  'completing and reopening a task cannot revive its old reminder')
+queue.close()
+queueDb.close()
+
+const monthly = (await post('item.add', { title: 'Month-end test', startAt: new Date(2027, 0, 30, 18).toISOString(),
+  dueAt: new Date(2027, 0, 31, 9).toISOString(), location: 'Test desk', recurrence: { freq: 'monthly' } })).json.data
+await post('item.complete', { id: monthly.id })
+await post('item.complete', { id: monthly.id, done: false })
+await post('item.complete', { id: monthly.id })
+const followups = (await get('snapshot')).json.data.items.filter((item) => item.recurrenceSourceId === monthly.id)
+assert(followups.length === 1 && new Date(followups[0].dueAt).getDate() === 28 && new Date(followups[0].startAt).getDate() === 27 &&
+  followups[0].location === 'Test desk', 'monthly repeats preserve the schedule and location and are not duplicated when reopened')
+await post('item.complete', { id: followups[0].id })
+assert((await get('snapshot')).json.data.items.some((item) => item.recurrenceSourceId === followups[0].id && new Date(item.dueAt).getDate() === 31),
+  'the original monthly day is recovered after a shorter month')
+
+const delayedWorkspace = freshImport.json.data
+const delayedTask = (await get('study-tasks')).json.data.find((task) => task.id === delayedWorkspace.taskId)
+externalTool(freshWorkspace, ['finish']) // Journaled before the user's reschedule, synced afterwards.
+await post('studytask.schedule', { id: delayedTask.id, future: true, startAt: new Date(Date.now() + 3600000).toISOString() })
+await post('external-study.sync', {})
+assert((await get('study-tasks')).json.data.find((task) => task.id === delayedTask.id).state === 'todo' &&
+  (await get('snapshot')).json.data.items.find((item) => item.id === delayedTask.itemId).derived.boardColumn === 'todo',
+  'late external completion never overrides a later future schedule or puts its board card in completed')
+
+const groupRoot = join(home, 'Group learning')
+const parent = (await post('study-group.create', { title: 'Group study', root: groupRoot })).json.data
+const courseRoot = join(home, 'Independent course')
+await mkdir(join(courseRoot, 'learning'), { recursive: true })
+await writeFixtureFile(join(courseRoot, 'handout.txt'), 'Preserve the course handout')
+const course = (await post('studytask.register', { title: 'Independent course', workspacePath: courseRoot, template: 'tree' })).json.data
+const joined = await post('study-group.attach', { id: parent.id, taskId: course.id })
+assert(joined.status === 200, 'an existing course can join the parent group: ' + (joined.json.error || ''))
+const migrated = joined.json.data.tasks[0]
+assert(migrated.id === course.id && migrated.workspacePath === join(groupRoot, 'Independent course') &&
+  await readFixtureFile(join(migrated.workspacePath, 'handout.txt'), 'utf8') === 'Preserve the course handout' &&
+  existsSync(join(courseRoot, 'handout.txt')) && existsSync(join(groupRoot, 'AGENTS.md')),
+  'group migration copies complete course content and keeps the same task and backup')
+const parentExec = { agent: { session: { id: 'parent-group' } } }
+const boundGroup = await tools.get('study_group_status').definition.execute({ workspacePath: groupRoot }, parentExec)
+assert(boundGroup.group.id === parent.id && boundGroup.group.sessionId === 'parent-group',
+  'an existing learning preset session can bind a parent folder')
+const kit = join(migrated.workspacePath, '.dsh-study', 'study.mjs')
+const courseTool = tools.get('study_group_course').definition
+const courseArgs = { workspacePath: groupRoot, taskId: course.id }
+const outsideOptions = { cwd: migrated.workspacePath, encoding: 'utf8', windowsHide: true }
+const defaultsResult = runExternalNode(process.execPath, [kit, 'acquire'], outsideOptions)
+assert(migrated.dshOnly && defaultsResult.status !== 0 &&
+  !(await get('external-studies')).json.data.some((row) => row.taskId === course.id),
+  'a newly moved child is managed by its parent and hidden from the external workspace list')
+const parentOnlyStatus = await courseTool.execute({ ...courseArgs, operation: 'status' }, parentExec)
+assert(parentOnlyStatus.grouped, 'the bound parent can use the default managed course immediately')
+const separateManagement = await post('study-group.management', { id: parent.id, taskId: course.id, externalManagement: true })
+const separatelyManaged = separateManagement.json.data.tasks.find((row) => row.id === course.id)
+assert(separateManagement.status === 200 && separatelyManaged.workspacePath === migrated.workspacePath &&
+  separatelyManaged.externalWorkspaceId === migrated.externalWorkspaceId && !separatelyManaged.dshOnly &&
+  (await get('external-studies')).json.data.some((row) => row.taskId === course.id),
+  'explicit separate management reuses the same child identity and directory')
+const attempts = await Promise.all([1, 2].map(() => new Promise((resolve, reject) => {
+  const child = startExternalNode(process.execPath, [kit, 'acquire'], { cwd: migrated.workspacePath, windowsHide: true });
+  let stdout = ''
+  let stderr = ''
+  child.stdout.setEncoding('utf8').on('data', (data) => { stdout += data })
+  child.stderr.setEncoding('utf8').on('data', (data) => { stderr += data })
+  child.on('error', reject)
+  child.on('close', (code) => resolve({ code, stdout, stderr }))
+})))
+assert(attempts.filter((result) => result.code === 0).length === 1 &&
+  attempts.some((result) => result.code !== 0 && /another agent/.test(result.stderr)),
+  'two simultaneous processes cannot both acquire the same course')
+const firstHolder = JSON.parse(attempts.find((result) => result.code === 0).stdout).holder
+const competing = runExternalNode(process.execPath, [kit, 'acquire'], { cwd: migrated.workspacePath, encoding: 'utf8', windowsHide: true })
+assert(competing.status !== 0 && competing.stderr.includes('another agent'), 'concurrent assistants may not acquire the same course')
+const withLease = (token, args, input) => {
+  const result = runExternalNode(process.execPath, [kit, ...args], {
+    cwd: migrated.workspacePath, env: { ...process.env, LP_STUDY_HOLDER: token }, input: input && JSON.stringify(input),
+    windowsHide: true, encoding: 'utf8',
+  })
+  assert(result.status === 0, 'grouped course tool ' + args[0] + ' ' + result.stderr)
+  return JSON.parse(result.stdout)
+}
+const points = withLease(firstHolder, ['add', '-'], [
+  { kind: 'point', prompt: 'Example topic', answer: 'Example answer' },
+  { kind: 'point', prompt: 'Another topic', answer: 'Another answer' },
+])
+const groupRound = withLease(firstHolder, ['pick', '-'], points.ids)
+const firstAnswer = [{ itemId: points.ids[0], verdict: 'correct' }]
+assert(withLease(firstHolder, ['answer', groupRound.roundId, '-'], firstAnswer).recorded === 1, 'the first agent can submit part of a round')
+withLease(firstHolder, ['release'])
+const secondHolder = externalTool(migrated.workspacePath, ['acquire']).holder
+const remainingQuestions = withLease(secondHolder, ['next', '1'])
+assert(remainingQuestions.roundId === groupRound.roundId && remainingQuestions.questions.length === 1 &&
+  remainingQuestions.questions[0].itemId === points.ids[1], 'handoff resumes only the unanswered question in the original round')
+const staleWriter = runExternalNode(process.execPath, [kit, 'next', '1'], {
+  ...outsideOptions, env: { ...process.env, LP_STUDY_HOLDER: firstHolder },
+})
+assert(staleWriter.status !== 0 && staleWriter.stderr.includes('another agent'), 'the first holder cannot write after handing off')
+const selectToday = tools.get('study_group_today').definition
+const selectedByAgent = await selectToday.execute({ workspacePath: groupRoot, taskIds: [course.id] }, parentExec)
+assert(!selectedByAgent.doneToday && selectedByAgent.selectedTaskIds[0] === course.id &&
+  (await get('study-groups')).json.data.find((row) => row.id === parent.id).selectedTaskIds[0] === course.id,
+  'the agent can choose today’s courses and the plugin reads the same selection')
+await rejects(
+  () => selectToday.execute({ workspacePath: groupRoot, taskIds: [] }, { agent: { session: { id: 'another-parent' } } }),
+  /绑定另一条/, 'an unrelated DSH agent cannot change the parent course selection',
+)
+const preparedExternal = externalTool(workspaceMoved, ['pick', '-'], ['retained'])
+const activeBankWriter = new DatabaseSync(join(workspaceMoved, 'learning', 'knowledge.db'))
+activeBankWriter.exec('BEGIN IMMEDIATE')
+try {
+  const blockedMove = await post('study-group.attach', { id: parent.id, taskId: oldTask.id, externalManagement: true })
+  const oldConfig = JSON.parse(await readExternalFile(join(workspaceMoved, '.dsh-study', 'workspace.json'), 'utf8'))
+  assert(blockedMove.status === 400 && /正在写入/.test(blockedMove.json.error) && oldConfig.active &&
+    !existsSync(join(groupRoot, basename(workspaceMoved))), 'a concurrent answer blocks migration and the original folder is unfrozen')
+} finally {
+  activeBankWriter.exec('ROLLBACK')
+  activeBankWriter.close()
+}
+const movedExternal = await post('study-group.attach', { id: parent.id, taskId: oldTask.id, externalManagement: true })
+assert(movedExternal.status === 200, 'an existing external course migrates into the group: ' + (movedExternal.json.error || ''))
+const otherCourse = movedExternal.json.data.tasks.find((task) => task.id === oldTask.id)
+const oldExternalConfig = JSON.parse(await readExternalFile(join(workspaceMoved, '.dsh-study', 'workspace.json'), 'utf8'))
+const otherLease = externalTool(otherCourse.workspacePath, ['acquire']).holder
+const otherKit = join(otherCourse.workspacePath, '.dsh-study', 'study.mjs')
+const otherRun = runExternalNode(process.execPath, [otherKit, 'next', '1'], {
+  cwd: otherCourse.workspacePath, env: { ...process.env, LP_STUDY_HOLDER: otherLease }, encoding: 'utf8', windowsHide: true,
+})
+assert(otherRun.status === 0 && JSON.parse(otherRun.stdout).roundId === preparedExternal.roundId &&
+  !oldExternalConfig.active && otherCourse.externalWorkspaceId === oldExternalConfig.id,
+  'separate courses can be held in parallel and a migrated external course keeps its identity and open round')
+assert(withLease(secondHolder, ['answer', groupRound.roundId, '-'], firstAnswer).recorded === 0,
+  'a submission retried by the next agent is not counted twice')
+withLease(secondHolder, ['answer', groupRound.roundId, '-'], [{ itemId: points.ids[1], verdict: 'correct' }])
+withLease(secondHolder, ['finish'])
+await post('external-study.sync', {})
+assert((await get('study-groups')).json.data.find((row) => row.id === parent.id).doneToday, 'completed course rolls up exactly once')
+const restricted = await post('study-group.restrict', { id: parent.id, taskId: course.id })
+assert(restricted.status === 200 && restricted.json.data.tasks.find((row) => row.id === course.id).dshOnly,
+  'restricting external use retains the child in its parent group')
+assert(!(await get('external-studies')).json.data.some((row) => row.taskId === course.id) &&
+  (await get('external-studies')).json.data.some((row) => row.taskId === oldTask.id),
+  'only the restricted course is removed from the external management list')
+const externalDenied = runExternalNode(process.execPath, [kit, 'next', '1'], { cwd: migrated.workspacePath,
+  env: { ...process.env, LP_STUDY_HOLDER: secondHolder }, encoding: 'utf8', windowsHide: true })
+assert(externalDenied.status !== 0 && externalDenied.stderr.includes('parent study conversation only'), 'an existing external holder loses write access')
+const parentLease = await courseTool.execute({ ...courseArgs, operation: 'acquire' }, parentExec)
+const competingParent = { agent: { id: 'next-agent', session: parentExec.agent.session } }
+await rejects(() => courseTool.execute({ ...courseArgs, operation: 'acquire' }, competingParent),
+  /another agent/, 'a second DSH holder also cannot replace the live holder')
+const viaParent = await courseTool.execute({ ...courseArgs, operation: 'status' }, parentExec)
+assert(parentLease.holder && viaParent.doneToday && viaParent.answeredNew === 2,
+  'the bound DSH parent can access a restricted course with its progress intact')
+await courseTool.execute({ ...courseArgs, operation: 'release', holder: parentLease.holder }, parentExec)
+const nextParentLease = await courseTool.execute({ ...courseArgs, operation: 'acquire' }, competingParent)
+assert(nextParentLease.holder !== parentLease.holder, 'a new DSH holder can acquire after handoff')
+await courseTool.execute({ ...courseArgs, operation: 'release', holder: nextParentLease.holder }, parentExec)
+const nestedCourse = join(groupRoot, 'Already nested course')
+await mkdir(join(nestedCourse, 'learning'), { recursive: true })
+const nestedKnowledge = join(nestedCourse, 'learning', 'knowledge.db')
+const nestedDatabase = new DatabaseSync(nestedKnowledge)
+nestedDatabase.exec('CREATE TABLE fixture(id INTEGER PRIMARY KEY)')
+nestedDatabase.close()
+const { chmod, stat } = await import('node:fs/promises')
+await chmod(nestedKnowledge, 0o444)
+await writeFixtureFile(join(nestedCourse, 'notes.md'), 'Existing course notes')
+const nestedTask = (await post('studytask.register', { title: 'Already nested', workspacePath: nestedCourse, template: 'tree' })).json.data
+const nestedJoined = await post('study-group.attach', { id: parent.id, taskId: nestedTask.id })
+assert(nestedJoined.status === 200 && nestedJoined.json.data.tasks.some((task) => task.id === nestedTask.id &&
+  task.dshOnly && task.workspacePath === nestedCourse) &&
+  await readFixtureFile(join(nestedCourse, 'notes.md'), 'utf8') === 'Existing course notes' &&
+  Boolean((await stat(nestedKnowledge)).mode & 0o200),
+  'a course already under the parent is added in place and its sealed knowledge base is made usable by the course tool')
+const shareGroupForm = { path: groupRoot, groupId: parent.id, share: true }
+const groupSharePreview = (await post('external-study.preview', shareGroupForm)).json.data
+assert(groupSharePreview?.needsApproval && groupSharePreview.preview.includes('group.mjs'), 'sharing previews the parent’s agent instructions')
+const sharedGroup = await post('external-study.attach', { ...shareGroupForm, revision: groupSharePreview.revision, append: true })
+assert(sharedGroup.status === 200 && (await get('external-studies')).json.data.some((row) => row.groupId === parent.id) &&
+  !(await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id),
+  'sharing a parent shows the group and keeps its default courses attached only through the parent: ' + (sharedGroup.json.error || ''))
+const groupKit = join(groupRoot, '.dsh-study', 'group.mjs')
+const groupExternal = (args, input, holder = '') => {
+  const result = runExternalNode(process.execPath, [groupKit, ...args], {
+    cwd: groupRoot, windowsHide: true, encoding: 'utf8', input: input === undefined ? undefined : JSON.stringify(input),
+    env: { ...process.env, LP_STUDY_HOLDER: holder },
+  })
+  assert(result.status === 0, 'parent helper ' + args.join(' ') + ': ' + result.stderr)
+  return JSON.parse(result.stdout)
+}
+assert(groupExternal(['status']).tasks.some((row) => row.id === nestedTask.id), 'the parent helper lists existing courses')
+const groupExternalLease = groupExternal(['course', nestedTask.id, 'acquire']).holder
+const nestedArgs = { workspacePath: groupRoot, taskId: nestedTask.id }
+await rejects(() => courseTool.execute({ ...nestedArgs, operation: 'acquire' }, parentExec), /another agent/,
+  'the DSH parent respects an external holder on a course shared through the parent')
+const externalPoint = groupExternal(['course', nestedTask.id, 'add', '-'], [{ kind: 'point', prompt: 'Shared topic', answer: 'Shared answer' }], groupExternalLease).ids[0]
+const externalRound = groupExternal(['course', nestedTask.id, 'next', '1'], undefined, groupExternalLease)
+groupExternal(['course', nestedTask.id, 'release'], undefined, groupExternalLease)
+const nodeLease = (await courseTool.execute({ ...nestedArgs, operation: 'acquire' }, parentExec)).holder
+assert((await courseTool.execute({ ...nestedArgs, operation: 'next', holder: nodeLease }, parentExec)).roundId === externalRound.roundId,
+  'the DSH parent resumes the round started through the external parent folder')
+await courseTool.execute({ ...nestedArgs, operation: 'answer', holder: nodeLease, roundId: externalRound.roundId,
+  payload: [{ itemId: externalPoint, verdict: 'correct' }] }, parentExec)
+await courseTool.execute({ ...nestedArgs, operation: 'release', holder: nodeLease }, parentExec)
+const proposed = groupExternal(['today', '-'], [nestedTask.id])
+const competingChoice = groupExternal(['today', '-'], [oldTask.id])
+await post('external-study.sync', {})
+const sharedStatus = groupExternal(['status'])
+assert(sharedStatus.selectedTaskIds[0] === nestedTask.id && sharedStatus.tasks.find((row) => row.id === nestedTask.id).answeredNew === 1 &&
+  sharedStatus.receipts.some((receipt) => receipt.id === proposed.id && receipt.accepted) &&
+  sharedStatus.receipts.some((receipt) => receipt.id === competingChoice.id && !receipt.accepted),
+  'external selection and progress sync to the original group and a competing stale selection cannot replace the first')
+const groupStatePath = join(groupRoot, '.dsh-study', 'group.json')
+const inbox = new DatabaseSync(join(groupRoot, '.dsh-study', 'group-requests.db'))
+inbox.prepare('INSERT INTO requests VALUES (?,?,?,?,?)')
+  .run(proposed.id, sharedStatus.share, sharedStatus.day, sharedStatus.revision - 1, JSON.stringify([nestedTask.id]))
+inbox.close()
+const cachedGroupState = { ...sharedStatus, selectedTaskIds: [], receipts: [] }
+await writeExternalFile(groupStatePath, JSON.stringify(cachedGroupState))
+await post('external-study.sync', {})
+const recoveredGroup = groupExternal(['status'])
+assert(recoveredGroup.selectedTaskIds[0] === nestedTask.id &&
+  recoveredGroup.receipts.filter((receipt) => receipt.id === proposed.id).length === 1 &&
+  recoveredGroup.receipts.some((receipt) => receipt.id === proposed.id && receipt.accepted),
+  'a lost group snapshot and a replayed request recover the authoritative selection and original receipt once')
+await post('external-study.detach', { id: parent.id, groupId: parent.id })
+assert(runExternalNode(process.execPath, [groupKit, 'status'], { cwd: groupRoot, encoding: 'utf8' }).status !== 0 &&
+  (await get('external-studies')).json.data.some((row) => row.taskId === oldTask.id) &&
+  (await get('study-groups')).json.data.find((group) => group.id === parent.id).selectedTaskIds[0] === nestedTask.id,
+  'disabling parent sharing preserves independently shared courses and group data')
+const childShareForm = { path: nestedCourse, taskId: nestedTask.id, share: true }
+const childPreview = (await post('external-study.preview', childShareForm)).json.data
+const directShare = await post('external-study.attach', { ...childShareForm, revision: childPreview.revision, append: true })
+assert(directShare.status === 200 && externalTool(nestedCourse, ['status']).answeredNew === 1 &&
+  (await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id && row.parentGroupId === parent.id),
+  'the same picker can share a parent-managed course independently while retaining its history and parent')
+await post('study-group.management', { id: parent.id, taskId: nestedTask.id, externalManagement: false })
+assert(!(await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id) &&
+  (await get('study-groups')).json.data.find((group) => group.id === parent.id).tasks.some((row) => row.id === nestedTask.id),
+  'returning an independently shared course to the parent keeps the task in the tree')
+
+const sharedRoot = join(home, 'Shared in place')
+await mkdir(sharedRoot)
+const standaloneExec = { agent: { session: { id: 'shared-native-session', cwd: sharedRoot } } }
+const standalone = await tools.get('study_register_task').definition.execute({
+  title: 'Existing course', workspacePath: sharedRoot, template: 'list', dailyNew: 2, dailyReview: 0,
+}, standaloneExec)
+const shareForm = { path: sharedRoot, taskId: standalone.id, share: true }
+const previewShare = (await post('external-study.preview', shareForm)).json.data
+const shareInPlace = await post('external-study.attach', { ...shareForm, revision: previewShare.revision })
+assert(shareInPlace.status === 200 && shareInPlace.json.data.taskId === standalone.id && externalTool(sharedRoot, ['status']).shared,
+  'an existing DSH task is shared in place: ' + (shareInPlace.json.error || ''))
+const standaloneArgs = { workspacePath: sharedRoot, taskId: standalone.id }
+await rejects(() => courseTool.execute({ ...standaloneArgs, operation: 'acquire' },
+  { agent: { session: { id: 'other-native-session', cwd: sharedRoot } } }), /原有的学习工作区/,
+  'an unrelated DSH conversation cannot access the standalone course')
+const standaloneLease = (await courseTool.execute({ ...standaloneArgs, operation: 'acquire' }, standaloneExec)).holder
+const standaloneKit = join(sharedRoot, '.dsh-study', 'study.mjs')
+const contender = runExternalNode(process.execPath, [standaloneKit, 'acquire'], { cwd: sharedRoot, encoding: 'utf8', windowsHide: true })
+assert(contender.status !== 0 && contender.stderr.includes('another agent'), 'a shared standalone task serializes DSH and external writes')
+await courseTool.execute({ ...standaloneArgs, operation: 'release', holder: standaloneLease }, standaloneExec)
+const afterHandoff = externalTool(sharedRoot, ['acquire'])
+assert(afterHandoff.holder !== standaloneLease, 'another agent can take the standalone task after DSH releases it')
+const readyToDetach = (args, input) => {
+  const result = runExternalNode(process.execPath, [standaloneKit, ...args], { cwd: sharedRoot,
+    encoding: 'utf8', windowsHide: true, input: input && JSON.stringify(input),
+    env: { ...process.env, LP_STUDY_HOLDER: afterHandoff.holder } })
+  assert(result.status === 0, 'standalone shared tool ' + args[0] + ': ' + result.stderr)
+  return JSON.parse(result.stdout)
+}
+const detachItem = readyToDetach(['add', '-'], [{ kind: 'card', prompt: 'One card', answer: 'One answer' }]).ids[0]
+const detachRound = readyToDetach(['next', '1'])
+readyToDetach(['answer', detachRound.roundId, '-'], [{ itemId: detachItem, verdict: 'correct' }])
+await post('external-study.detach', { id: shareInPlace.json.data.id })
+assert((await get('study-tasks')).json.data.some((row) => row.id === standalone.id && row.workspacePath === sharedRoot &&
+  !row.shared && row.answeredNew === 1), 'disconnecting standalone sharing syncs pending answers and retains the task and directory')
+assert((await get('study-groups?at=' + encodeURIComponent(new Date(Date.now() + 86400000).toISOString()))).status === 200,
+  'the group overview is available through the normal study route')
+
+const backup = (await get('export')).json.data
+assert(backup.version === 2 && backup.tables.study_tasks.length > 0 && backup.tables.mistakes.length > 0 &&
+  backup.tables.study_day_progress.length > 0 && Object.keys(backup.assets).length > 0 && backup.ui.skinProfiles,
+  'backup exports study progress, mistakes, indexed learning tasks and background assets')
+process.env.DSH_HOME = join(home, 'restore-target')
+const { apply: applyRestore } = await import('../index.js?backup-restore')
+applyRestore(ctx, {})
+const restoreRequest = (method, endpoint, body) => request(method, '/life-planner/api/' + endpoint, body, undefined, routes.at(-1))
+const badImage = JSON.parse(JSON.stringify(backup))
+badImage.assets[Object.keys(badImage.assets)[0]] = Buffer.from('bad image').toString('base64')
+assert((await restoreRequest('POST', 'import', { payload: badImage })).status >= 400 &&
+  (await restoreRequest('GET', 'snapshot')).json.data.items.length === 0, 'a bad backup asset cannot partially import records')
+const recovered = await restoreRequest('POST', 'import', { payload: backup })
+assert(recovered.status === 200 && recovered.json.data.restored > 0 && recovered.json.data.added === backup.items.length,
+  'restoring the backup into an empty plugin database adds tasks and study records')
+const afterRestore = (await restoreRequest('GET', 'export')).json.data
+assert(Object.entries(backup.tables).every(([name, rows]) => afterRestore.tables[name].length === rows.length) &&
+  Object.entries(backup.assets).every(([name, bytes]) => afterRestore.assets[name] === bytes),
+  'all backup table groups, linked external workspace records and background bytes make the round trip')
+await restoreRequest('POST', 'item.update', { id: monthly.id, patch: { title: 'Newer local edit' } })
+await restoreRequest('POST', 'ui.save', { skins: { 'Local legacy skin': { skin: 'default', appearance: { surface: 0.32 } } } })
+const secondRestore = await restoreRequest('POST', 'import', { payload: { ...backup, ui: { ...backup.ui,
+  skinProfiles: { ...backup.ui.skinProfiles, 'user:Local legacy skin': { skin: 'clawd', appearance: { surface: 0.75 } } },
+} } })
+assert(secondRestore.json.data.added === 0 && secondRestore.json.data.restored === 0 &&
+  (await restoreRequest('GET', 'snapshot')).json.data.items.some((item) => item.id === monthly.id && item.title === 'Newer local edit'),
+  'repeated restore preserves local edits and never duplicates learning progress')
+const locallyStyled = (await restoreRequest('GET', 'ui')).json.data
+assert(locallyStyled.skins['Local legacy skin'].appearance.surface === 0.32 && !Object.hasOwn(locallyStyled.skinProfiles, 'user:Local legacy skin'),
+  'a backup with a modern profile cannot overwrite a same-named local legacy skin')
+const validMerge = await restoreRequest('POST', 'import', { payload: { items: [
+  { id: 'cycle-1', title: 'Cyclic parent', dependsOn: ['cycle-2'] },
+  { id: 'cycle-2', parentId: 'cycle-1', title: 'Valid sibling' },
+] } })
+// Parent depends on this child already; the opposite explicit link creates the cycle.
+assert(validMerge.status === 200, 'an explicit dependency on an existing child is harmless')
+const rejectedMerge = await restoreRequest('POST', 'import', { payload: { items: [{ id: 'cycle-2', parentId: 'cycle-1',
+  title: 'Cyclic child', dependsOn: ['cycle-1'] }] } })
+assert(rejectedMerge.status === 400 && (await restoreRequest('GET', 'snapshot')).json.data.items.some((item) => item.id === 'cycle-2' && item.title === 'Valid sibling'),
+  'import of a combined parent and prerequisite cycle rolls back the whole edit')
+const reset = await call('planner_reset', { scope: 'tasks', confirm: true })
+const remaining = await restoreRequest('GET', 'snapshot')
+assert(reset.removedItems > 0 && remaining.json.data.items.every((item) => item.derived.studyTask) &&
+  (await restoreRequest('GET', 'export')).json.data.tables.study_task_materials.length === backup.tables.study_task_materials.length,
+  'clearing ordinary planning preserves study mirrors and their shelf links')
+
+const windowConfig = { weekdayWindows: '19:00-02:00', weekendWindows: '', notifyGapMinutes: 1, maxRemindersPerWindow: 1 }
+await restoreRequest('POST', 'settings.save', { patch: windowConfig })
+const badWindow = await restoreRequest('POST', 'settings.save', { patch: { weekdayWindows: '25:01-01:00' } })
+assert(badWindow.status === 400 && (await restoreRequest('GET', 'settings')).json.data.weekdayWindows === windowConfig.weekdayWindows,
+  'invalid notification windows leave the previous configuration intact')
+const friday = new Date(2030, 10, 1, 23, 54)
+const saturday = new Date(2030, 10, 2, 1)
+const shortOne = (await restoreRequest('POST', 'item.add', { title: 'Friday overnight reminder', dueAt: new Date(2030, 10, 2, 2).toISOString() })).json.data
+const shortTwo = (await restoreRequest('POST', 'item.add', { title: 'Friday quota reminder', dueAt: new Date(2030, 10, 2, 2, 2).toISOString() })).json.data
+await restoreRequest('POST', 'dev.scan', { at: friday.toISOString() })
+await restoreRequest('POST', 'dev.scan', { at: saturday.toISOString() })
+const restoredDb = new DatabaseSync(join(process.env.DSH_HOME, 'life-planner', 'data.db'))
+const queued = restoredDb.prepare('SELECT item_id FROM notifications WHERE item_id IN (?,?)').all(shortOne.id, shortTwo.id)
+assert(queued.length === 1 && queued[0].item_id === shortOne.id,
+  'the weekday reminder cap applies before and after midnight even when weekend reminders are disabled')
+restoredDb.close()
 
 console.log('\nsmoke test passed')
 // The host half starts its minute tick; this harness has no teardown, so exit.

@@ -6,20 +6,26 @@ function StudyHabitTab(props) {
   const [week, setWeek] = React.useState(null);
   const [error, setError] = React.useState('');
 
-  React.useEffect(() => {
+  useVisibleRefresh((active) => {
     api('study-time')
-      .then(setWeek)
-      .catch((err) => setError(err.message));
-  }, []);
+      .then((data) => { if (active()) { setWeek(data); setError(''); } })
+      .catch((err) => { if (active()) setError(err.message); });
+  }, 30000);
 
   const labels = weekdayLabels(t);
-  const max = Math.max(30, ...data.days.map((day) => Number(day.minutes) || 0));
+  const daySeconds = (day) => Number(day.seconds ?? day.minutes * 60) || 0;
+  const max = Math.max(30 * 60, ...data.days.map(daySeconds));
   const plannedTotal = week
     ? (week.days || []).reduce((sum, day) => sum + (Number(day.planned) || 0), 0)
     : 0;
   const popularHours = (data.hours || []).filter((hour) => hour.seconds > 0)
     .sort((a, b) => b.seconds - a.seconds).slice(0, 3);
-  const duration = (seconds) => seconds >= 60 ? Math.round(seconds / 60) + t('studyMinuteUnit') : '< 1' + t('studyMinuteUnit');
+  const duration = (seconds) => {
+    const whole = Math.max(0, Math.round(seconds) || 0);
+    const minutes = Math.floor(whole / 60);
+    const rest = whole % 60;
+    return minutes ? minutes + t('studyMinuteUnit') + (rest ? ' ' + rest + t('studySecondUnit') : '') : whole + t('studySecondUnit');
+  };
 
   return h(
     'div',
@@ -28,7 +34,7 @@ function StudyHabitTab(props) {
       'div',
       { className: 'lp-toolbar' },
       h('span', { className: 'lp-meta' }, `${t('habitStreak')} ${data.streak} ${t('habitDays')}`),
-      h('span', { className: 'lp-meta' }, `${t('habitAvg')} ${data.averageMinutes}${t('studyMinuteUnit')}`),
+      h('span', { className: 'lp-meta' }, `${t('habitAvg')} ${duration(data.averageSeconds ?? data.averageMinutes * 60)}`),
       h('span', { className: 'lp-meta' }, `${t('habitRate')} ${data.completionRate}%`),
     ),
     error ? h('div', { className: 'lp-err' }, error) : null,
@@ -40,6 +46,7 @@ function StudyHabitTab(props) {
       popularHours.length ? h('div', { className: 'lp-meta' }, t('habitHourly') + ' · ' + popularHours.map((slot) =>
         String(slot.hour).padStart(2, '0') + ':00 (' + duration(slot.seconds) + ')').join(' · ')) : null),
     h('div', { className: 'lp-section' }, t('habitSessions')),
+    (data.sessions || []).length ? h('div', { className: 'lp-meta' }, t('habitTimingScope')) : null,
     (data.sessions || []).length ? data.sessions.map((session, index) =>
       h('div', { key: session.id, className: 'lp-tree-row' },
         h('span', { className: 'lp-title' }, session.title || t('studyNav') + ' ' + (index + 1)),
@@ -64,7 +71,7 @@ function StudyHabitTab(props) {
                 { className: 'lp-week-value' },
                 day.planned === null ? '—' : `${day.planned}${t('studyMinuteUnit')}`,
               ),
-              h('div', { className: 'lp-meta' }, `${t('timePlanActual')} ${day.actual}`),
+              h('div', { className: 'lp-meta' }, `${t('timePlanActual')} ${duration(day.actualSeconds ?? day.actual * 60)}`),
             ),
           ),
         )
@@ -83,10 +90,10 @@ function StudyHabitTab(props) {
               { className: 'lp-fill', style: { display: 'flex', alignItems: 'center' } },
               h('span', {
                 className: 'lp-bar',
-                style: { width: `${Number.isFinite(day.minutes / max) ? Math.round((day.minutes / max) * 100) : 0}%` },
+                style: { width: `${Math.round(daySeconds(day) / max * 100)}%` },
               }),
             ),
-            h('span', { className: 'lp-meta' }, `${day.minutes}${t('studyMinuteUnit')}`),
+            h('span', { className: 'lp-meta' }, duration(daySeconds(day))),
             h(
               'span',
               { className: 'lp-meta' },

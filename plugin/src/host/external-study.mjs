@@ -1,9 +1,11 @@
 import { DatabaseSync, backup } from 'node:sqlite'
-import { spawn } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, realpathSync, rmSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, realpathSync, rmdirSync, rmSync, statSync } from 'node:fs'
+import { cp } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { KIT, WORKSPACE_VERSION, entry, knowledgeFile, readWorkspaceSettings, sourceDetails, trimText, writeLocalFile } from './study-workspace-protocol.mjs'
+import { fileURLToPath } from 'node:url'
+import { KIT, WORKSPACE_VERSION, entry, knowledgeFile, readWorkspaceSettings, sourceDetails, trimText, validWeekEntry, writeLocalFile } from './study-workspace-protocol.mjs'
 
 export class ExternalStudyInputError extends Error {}
 
@@ -54,10 +56,10 @@ function patchRules(current, managed) {
   return { next, needsApproval: current !== null && start < 0 }
 }
 
-function readRules(root) {
+export function readExternalRules(root, managed = rules) {
   const main = fileText(root, [RULES])
   const override = fileText(root, [OVERRIDE])
-  const changes = [{ name: RULES, before: main, managed: rules, ...patchRules(main, rules) }]
+  const changes = [{ name: RULES, before: main, managed, ...patchRules(main, managed) }]
   if (override !== null) changes.push({ name: OVERRIDE, before: override, managed: overrideRules, ...patchRules(override, overrideRules) })
   return {
     changes,
@@ -67,30 +69,80 @@ function readRules(root) {
   }
 }
 
+export function externalRulesBlock(template) {
+  return START + '\n' + template.trim() + '\n' + END
+}
+
+export function installGroupKit(root, changes, content) {
+  const snapshot = [KIT, 'group.json']
+  const script = [KIT, 'group.mjs']
+  const protocol = [KIT, 'study-workspace-protocol.mjs']
+  const ignored = [KIT, '.gitignore']
+  if (entry(root, [KIT], 'directory') && !fileText(root, snapshot)) {
+    throw new ExternalStudyInputError('父目录中的 .dsh-study 已被其他用途占用。')
+  }
+  const files = [
+    [script, readFileSync(new URL('./study-group-agent.mjs', import.meta.url), 'utf8')],
+    [protocol, readFileSync(new URL(kitFiles[protocol[1]], import.meta.url), 'utf8')],
+    ...(!fileText(root, ignored) ? [[ignored, '*\n']] : []),
+    ...changes.map((change) => [[change.name], change.next]),
+    [snapshot, content],
+  ].map(([names, next]) => ({ names, next, before: fileText(root, names, 512 * 1024) }))
+  mkdirSync(join(root, KIT), { recursive: true })
+  const completed = []
+  try {
+    for (const file of files) {
+      if (file.before === file.next) continue
+      writeLocalFile(join(root, ...file.names), file.next)
+      completed.push(file)
+    }
+  } catch (error) {
+    for (const file of completed.reverse()) {
+      const path = join(root, ...file.names)
+      if (file.before === null) rmSync(path)
+      else writeLocalFile(path, file.before)
+    }
+    if (!files.at(-1).before) {
+      try { rmdirSync(join(root, KIT)) } catch { /* Preserve unrelated files. */ }
+    }
+    throw error
+  }
+}
+
 function installKit(root, id, changes, snapshot) {
   const previous = readWorkspaceSettings(root)
   if (previous && previous.id !== id) throw new ExternalStudyInputError("所选文件夹属于另一个学习工作区。")
   if (!previous && entry(root, [KIT], 'directory')) throw new ExternalStudyInputError("这个文件夹中的 .dsh-study 目录已被使用。")
   for (const name of [...Object.keys(kitFiles), '.gitignore']) entry(root, [KIT, name])
+  const bank = knowledgeFile(root)
+  const mode = bank ? statSync(bank).mode & 0o777 : 0
   mkdirSync(join(root, KIT), { recursive: true })
   const completed = []
+  let madeWritable = false
+  function replace(names, before, next) {
+    if (before === next) return
+    const path = join(root, ...names)
+    writeLocalFile(path, next)
+    completed.push({ path, before })
+  }
   try {
     for (const [name, source] of Object.entries(kitFiles)) {
-      writeIfChanged(root, [KIT, name], readFileSync(new URL(source, import.meta.url), 'utf8'))
+      replace([KIT, name], fileText(root, [KIT, name]), readFileSync(new URL(source, import.meta.url), 'utf8'))
     }
-    if (!entry(root, [KIT, '.gitignore'])) writeLocalFile(join(root, KIT, '.gitignore'), '*\n')
-    for (const change of changes) {
-      if (change.before === change.next) continue
-      writeLocalFile(join(root, change.name), change.next)
-      completed.push(change)
+    if (!entry(root, [KIT, '.gitignore'])) replace([KIT, '.gitignore'], null, '*\n')
+    for (const change of changes) replace([change.name], change.before, change.next)
+    if (bank && !(mode & 0o200)) {
+      chmodSync(bank, 0o600)
+      madeWritable = true
     }
-    writeIfChanged(root, [KIT, 'workspace.json'], JSON.stringify(snapshot, null, 2) + '\n')
+    if (snapshot) writeIfChanged(root, [KIT, 'workspace.json'], JSON.stringify(snapshot, null, 2) + '\n', 512 * 1024)
   } catch (error) {
     // Leave a new failed install retryable while retaining any existing rules.
     for (const change of completed.reverse()) {
-      if (change.before === null) rmSync(join(root, change.name))
-      else writeLocalFile(join(root, change.name), change.before)
+      if (change.before === null) rmSync(change.path)
+      else writeLocalFile(change.path, change.before)
     }
+    if (madeWritable) chmodSync(bank, mode)
     if (!previous) rmSync(join(root, KIT), { recursive: true, force: true })
     throw error
   }
@@ -170,13 +222,18 @@ export function createExternalStudy(db, deps) {
     'CREATE TABLE IF NOT EXISTS external_study_links (' +
     'workspace_id TEXT PRIMARY KEY REFERENCES external_study_workspaces(id) ON DELETE CASCADE, ' +
     'task_id TEXT NOT NULL UNIQUE REFERENCES study_tasks(id) ON DELETE CASCADE, active INTEGER NOT NULL);')
+  db.exec('CREATE TABLE IF NOT EXISTS study_course_host_access (' +
+    'task_id TEXT PRIMARY KEY REFERENCES study_tasks(id) ON DELETE CASCADE, key TEXT NOT NULL);')
+  if (!db.prepare('PRAGMA table_info(external_study_links)').all().some((row) => row.name === 'shared')) {
+    db.exec('ALTER TABLE external_study_links ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
+  }
 
   const joinLinks = ' FROM external_study_workspaces AS w JOIN external_study_links AS l ON w.id=l.workspace_id'
   const getByPath = (path) => db.prepare('SELECT * FROM external_study_workspaces WHERE path_key=?').get(pathKey(path))
   const getWorkspace = (id) => db.prepare('SELECT * FROM external_study_workspaces WHERE id=?').get(id)
   const getLink = (id) => db.prepare('SELECT * FROM external_study_links WHERE workspace_id=?').get(id)
-  const forTask = (id) => db.prepare('SELECT w.*' + joinLinks + ' WHERE l.task_id=? AND l.active=1').get(id)
-  const active = () => db.prepare('SELECT w.*, l.task_id' + joinLinks + ' WHERE l.active=1 ORDER BY w.path').all()
+  const forTask = (id) => db.prepare('SELECT w.*,l.shared' + joinLinks + ' WHERE l.task_id=? AND l.active=1').get(id)
+  const active = () => db.prepare('SELECT w.*,l.task_id,l.shared' + joinLinks + ' WHERE l.active=1 ORDER BY w.path').all()
   const isMissing = (folder, id) => {
     try {
       return pathKey(realpathSync(folder)) !== pathKey(folder) || readWorkspaceSettings(folder)?.id !== id
@@ -204,6 +261,7 @@ export function createExternalStudy(db, deps) {
 
   function prepare(input) {
     const root = validateRoot(input.path)
+    if (deps.groupAt(root)) throw new ExternalStudyInputError('请从学习任务列表选择此父学习任务。')
     const onDisk = readWorkspaceSettings(root)
     const knownPath = getByPath(root)
     const known = onDisk ? getWorkspace(onDisk.id) : knownPath
@@ -214,14 +272,30 @@ export function createExternalStudy(db, deps) {
       throw new ExternalStudyInputError("工作区设置文件缺失，或安装目录已被占用。")
     }
     const link = onDisk ? getLink(onDisk.id) : undefined
+    if (input.refreshId !== undefined && (!link?.active || input.refreshId !== known?.id)) {
+      throw new ExternalStudyInputError("工作区关联已变化，请从列表重新选择。")
+    }
     if (known && known.path_key !== pathKey(root) && (link?.active || !isMissing(known.path, known.id))) {
       throw new ExternalStudyInputError("移动目录后，请在原外部工作区点「重新定位」。")
     }
     let taskId = trimText(input.taskId, 160) || null
+    const share = input.share === true
+    if (share && !taskId) throw new ExternalStudyInputError('请选择已有学习任务。')
+    if (share && pathKey(validateRoot(deps.task(taskId).workspace_path)) !== pathKey(root)) {
+      throw new ExternalStudyInputError('共享已有任务时，请使用它的原工作区。')
+    }
     if (link) {
       if (taskId && taskId !== link.task_id) throw new ExternalStudyInputError("请将此文件夹重新关联到原学习任务。")
       taskId = link.task_id
-      if (link.active) return { root, registered: true, workspaceId: known.id, taskId }
+      if (link.active) {
+        if (share && (deps.dshOnly?.(taskId) || (!deps.groupOf?.(taskId) && !link.shared))) {
+          return { root, share, taskId, taskTitle: deps.task(taskId).title, workspaceId: known.id, ...readExternalRules(root) }
+        }
+        if (deps.dshOnly?.(taskId)) throw new ExternalStudyInputError('此课程由父学习任务管理，可显式开启独立共享。')
+        const registered = { root, registered: true, workspaceId: known.id, taskId }
+        if (!input.refreshId) return registered
+        return { ...registered, ...readExternalRules(root), needsApproval: true }
+      }
     }
     const matched = matchingTask(root)
     if (matched && taskId !== matched.id) throw new ExternalStudyInputError("这个文件夹已有学习任务，请在下拉框选择原任务接手。")
@@ -232,8 +306,8 @@ export function createExternalStudy(db, deps) {
     if (task && !original && !link && pathKey(task.workspace_path) !== pathKey(root)) throw new ExternalStudyInputError("原学习目录无法访问，请先恢复或定位原目录。")
     const transfer = original && pathKey(original) !== pathKey(root) && entry(original, ['learning'], 'directory')
     if (transfer && entry(root, ['learning'], 'directory')) throw new ExternalStudyInputError("目标目录已有学习文件，请选择原目录或一个空文件夹。")
-    const instruction = readRules(root)
-    return { root, taskId, taskTitle: task?.title, workspaceId: known?.id, transfer: Boolean(transfer), ...instruction }
+    const instruction = readExternalRules(root)
+    return { root, taskId, share, taskTitle: task?.title, workspaceId: known?.id, transfer: Boolean(transfer), ...instruction }
   }
 
   function settings(workspace, task, at, enabled = true) {
@@ -242,6 +316,7 @@ export function createExternalStudy(db, deps) {
     const goal = deps.target(task, day)
     return {
       version: WORKSPACE_VERSION, id: workspace.id, active: enabled, cursor: workspace.cursor,
+      activeRoot: workspace.path, grouped: Boolean(deps.groupOf?.(task.id)), shared: Boolean(workspace.shared),
       title: task.title, template: task.template, grading: task.grading,
       runtime: { path: process.execPath, runAsNode: Boolean(process.versions.electron) || process.env.ELECTRON_RUN_AS_NODE === '1' },
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, day, progress, goal,
@@ -255,6 +330,97 @@ export function createExternalStudy(db, deps) {
 
   let attaching = false
   let attachingTask = null
+
+  function assertTaskIdle(id) {
+    if (attachingTask === id) throw new ExternalStudyInputError('这个学习目录正在迁入，请稍后再试。')
+  }
+
+  function waitForKnowledgeWriter(root) {
+    const bank = knowledgeFile(root)
+    if (!bank) return
+    const conn = new DatabaseSync(bank)
+    try { conn.exec('PRAGMA busy_timeout=200; BEGIN IMMEDIATE; COMMIT') }
+    catch (error) {
+      if (error.errcode === 5) throw new ExternalStudyInputError('有 Agent 正在写入，请稍后再试。')
+      throw error
+    } finally { conn.close() }
+  }
+
+  async function migrateIntoGroup(taskId, group, externalManagement, associate) {
+    if (attaching) throw new ExternalStudyInputError('另一个学习目录正在迁入，请稍后再试。')
+    const task = deps.task(taskId)
+    const source = validateRoot(task.workspace_path)
+    const root = validateRoot(group.root)
+    const destination = join(root, basename(source))
+    const moving = pathKey(destination) !== pathKey(source)
+    if (moving && (includes(source, destination) || existsSync(destination))) throw new ExternalStudyInputError('目标课程目录已存在或与原目录重叠。')
+    const old = readWorkspaceSettings(source)
+    const workspace = old ? getWorkspace(old.id) : null
+    if (old && (!workspace || getLink(old.id)?.task_id !== taskId || pathKey(workspace.path) !== pathKey(source))) {
+      throw new ExternalStudyInputError('原课程目录的登记与当前学习任务不一致。')
+    }
+    deps.recoverNative(task)
+    const configPath = join(source, KIT, 'workspace.json')
+    const originalConfig = old ? readFileSync(configPath, 'utf8') : null
+    attaching = true
+    attachingTask = taskId
+    let stage
+    let copyRoot
+    let installed = false
+    let frozen = false
+    try {
+      if (moving && old) {
+        writeLocalFile(configPath, JSON.stringify({ ...old, active: false }, null, 2) + '\n')
+        frozen = true
+        waitForKnowledgeWriter(source)
+      }
+      if (moving) {
+        stage = mkdtempSync(join(root, '.dsh-study-move-'))
+        copyRoot = join(stage, 'course')
+        const book = knowledgeFile(source)
+        await cp(source, copyRoot, {
+          recursive: true, errorOnExist: true, force: false,
+          filter(path) {
+            const parts = relative(source, path).split(sep).filter(Boolean)
+            if (parts.length === 2 && parts[0] === 'learning' && /^(?:knowledge\.db(?:-wal|-shm|-journal)?|\.run)$/.test(parts[1])) return false
+            if (pathKey(realpathSync(path)) !== pathKey(path)) throw new ExternalStudyInputError('课程目录中含链接文件，请先核对其位置。')
+            return true
+          },
+        })
+        if (book) {
+          const conn = new DatabaseSync(book, { readOnly: true })
+          const copyPath = join(copyRoot, 'learning', 'knowledge.db')
+          try { await backup(conn, copyPath) } finally { conn.close() }
+          const copy = new DatabaseSync(copyPath, { readOnly: true })
+          try {
+            if (copy.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('课程知识库副本校验失败')
+          } finally { copy.close() }
+        }
+        if (existsSync(destination)) throw new ExternalStudyInputError('目标课程目录已被占用。')
+        renameSync(copyRoot, destination)
+        installed = true
+      }
+      writeCourseManagement(destination, taskId, externalManagement, () => {
+        const id = workspace?.id || randomUUID()
+        db.prepare('INSERT INTO external_study_workspaces (id,path,path_key) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,path_key=excluded.path_key')
+          .run(id, destination, pathKey(destination))
+        db.prepare('INSERT INTO external_study_links (workspace_id,task_id,active) VALUES (?,?,1) ON CONFLICT(workspace_id) DO UPDATE SET active=1')
+          .run(id, taskId)
+        db.prepare('UPDATE study_tasks SET workspace_path=? WHERE id=?').run(destination, taskId)
+        associate()
+        installKit(destination, id, readExternalRules(destination).changes, settings(forTask(taskId), deps.task(taskId), new Date()))
+      })
+      syncOne({ ...forTask(taskId), task_id: taskId }, new Date())
+    } catch (error) {
+      if (installed) renameSync(destination, copyRoot)
+      if (frozen) writeLocalFile(configPath, originalConfig)
+      throw error
+    } finally {
+      if (stage) rmSync(stage, { recursive: true, force: true })
+      attaching = false
+      attachingTask = null
+    }
+  }
   async function attach(input) {
     if (attaching) throw new ExternalStudyInputError("另一个工作区正在导入，请等它完成。")
     attaching = true
@@ -262,11 +428,20 @@ export function createExternalStudy(db, deps) {
     let installedLearning
     try {
       const plan = prepare(input)
-      if (plan.registered) return { id: plan.workspaceId, taskId: plan.taskId }
+      if (plan.registered && !input.refreshId) return { id: plan.workspaceId, taskId: plan.taskId }
       if (plan.revision !== input.revision || (plan.needsApproval && input.append !== true)) {
         throw new ExternalStudyInputError("请先检查并确认当前的 AGENTS 指令变更。")
       }
+      if (plan.registered) {
+        installKit(plan.root, plan.workspaceId, plan.changes)
+        return { id: plan.workspaceId, taskId: plan.taskId }
+      }
       const old = plan.taskId && deps.task(plan.taskId)
+      if (old && !forTask(old.id)) deps.recoverNative(old)
+      if (old && plan.share && deps.groupOf?.(old.id)) {
+        setCourseManagement(old.id, true, () => deps.allowIndependentCourse(old.id), plan.changes)
+        return { id: plan.workspaceId, taskId: old.id }
+      }
       attachingTask = old?.id ?? null
       const id = plan.workspaceId || randomUUID()
       if (plan.transfer) {
@@ -282,19 +457,17 @@ export function createExternalStudy(db, deps) {
         const task = old ? deps.task(old.id) : deps.task(deps.register({ title: name, workspacePath: plan.root, template }).id)
         db.prepare('INSERT INTO external_study_workspaces (id,path,path_key) VALUES (?,?,?) ' +
           'ON CONFLICT(id) DO UPDATE SET path=excluded.path,path_key=excluded.path_key').run(id, plan.root, pathKey(plan.root))
-        db.prepare('INSERT INTO external_study_links (workspace_id,task_id,active) VALUES (?,?,1) ' +
-          'ON CONFLICT(workspace_id) DO UPDATE SET active=1').run(id, task.id)
+        db.prepare('INSERT INTO external_study_links (workspace_id,task_id,active,shared) VALUES (?,?,1,?) ' +
+          'ON CONFLICT(workspace_id) DO UPDATE SET active=1,shared=MAX(shared,excluded.shared)').run(id, task.id, Number(plan.share))
         db.prepare('UPDATE study_tasks SET workspace_path=?, updated_at=? WHERE id=?')
           .run(plan.root, new Date().toISOString(), task.id)
-        const config = settings(getWorkspace(id), task, new Date())
+        const config = settings(forTask(task.id), deps.task(task.id), new Date())
         if (staging) {
           const destination = join(plan.root, 'learning')
           renameSync(staging, destination)
           installedLearning = destination
         }
-        const disk = knowledgeFile(plan.root)
-        if (disk) chmodSync(disk, 0o600)
-          installKit(plan.root, id, plan.changes, config)
+        installKit(plan.root, id, plan.changes, config)
         return { id, taskId: task.id }
       })
     } catch (error) {
@@ -312,6 +485,8 @@ export function createExternalStudy(db, deps) {
     const folder = getWorkspace(id)
     const link = getLink(id)
     if (!folder || !link?.active) throw new ExternalStudyInputError("未找到对应的外部工作区。")
+    assertTaskIdle(link.task_id)
+    if (deps.groupOf?.(link.task_id)) throw new ExternalStudyInputError('此课程随父工作区管理，不能单独重新定位。')
     const root = validateRoot(input)
     if (readWorkspaceSettings(root)?.id !== id) throw new ExternalStudyInputError("请选择包含原有 .dsh-study 文件的已移动目录。")
     if (pathKey(root) !== folder.path_key && !isMissing(folder.path, id)) {
@@ -324,7 +499,7 @@ export function createExternalStudy(db, deps) {
       db.prepare('UPDATE external_study_workspaces SET path=?,path_key=?,error=? WHERE id=?')
         .run(root, pathKey(root), '', id)
       db.prepare('UPDATE study_tasks SET workspace_path=? WHERE id=?').run(root, link.task_id)
-      writeIfChanged(root, [KIT, 'workspace.json'], JSON.stringify(settings(folder, task, new Date()), null, 2) + '\n')
+      writeIfChanged(root, [KIT, 'workspace.json'], JSON.stringify(settings(forTask(link.task_id), task, new Date()), null, 2) + '\n')
     })
     return { id, path: root }
   }
@@ -333,23 +508,31 @@ export function createExternalStudy(db, deps) {
     const folder = getWorkspace(id)
     const link = getLink(id)
     if (!folder || !link?.active) return { id }
+    assertTaskIdle(link.task_id)
+    if (deps.groupOf?.(link.task_id)) throw new ExternalStudyInputError('此课程在父学习任务中，不能单独解除外部关联。')
     // Import pending changes before disconnecting. Even when unavailable, the
     // original files and already imported progress are retained.
-    if (!isMissing(folder.path, id)) {
+    if (isMissing(folder.path, id)) {
+      db.prepare('UPDATE external_study_links SET active=0 WHERE workspace_id=?').run(id)
+      return { id }
+    }
+    const configPath = [KIT, 'workspace.json']
+    const before = fileText(folder.path, configPath, 512 * 1024)
+    const config = JSON.parse(before)
+    writeIfChanged(folder.path, configPath, JSON.stringify({ ...config, active: false }, null, 2) + '\n', 512 * 1024)
+    try {
+      waitForKnowledgeWriter(folder.path)
       let synced
       for (let i = 0; i < 10; i++) {
-        synced = syncOne({ ...getWorkspace(id), task_id: link.task_id }, new Date())
+        synced = syncOne({ ...forTask(link.task_id), task_id: link.task_id }, new Date(), false)
         if (synced.failed || !synced.more) break
       }
       if (synced.failed || synced.more) throw new ExternalStudyInputError("还有记录未同步，请在解除关联之前先同步。")
-    }
-    deps.write(() => {
       db.prepare('UPDATE external_study_links SET active=0 WHERE workspace_id=?').run(id)
-      if (!isMissing(folder.path, id)) {
-        const config = readWorkspaceSettings(folder.path)
-        writeIfChanged(folder.path, [KIT, 'workspace.json'], JSON.stringify({ ...config, active: false }, null, 2) + '\n')
-      }
-    })
+    } catch (error) {
+      writeIfChanged(folder.path, configPath, before, 512 * 1024)
+      throw error
+    }
     return { id }
   }
 
@@ -374,7 +557,7 @@ export function createExternalStudy(db, deps) {
     }
   }
 
-  function syncOne(folder, now) {
+  function syncOne(folder, now, enabled = true) {
     const result = { imported: 0, skipped: 0, failed: false, more: false }
     try {
       if (isMissing(folder.path, folder.id)) return result
@@ -411,8 +594,9 @@ export function createExternalStudy(db, deps) {
             deps.finish(task.id, at, now)
             result.imported++
           } else if (event.kind === 'week' && Array.isArray(payload.days) && payload.days.length <= 7) {
-            deps.addWeek(payload.days)
-            result.imported++
+            const days = payload.days.filter(validWeekEntry)
+            if (days.length) { deps.addWeek(days); result.imported++ }
+            if (!days.length || days.length !== payload.days.length) result.skipped++
           } else {
             result.skipped++
           }
@@ -423,7 +607,7 @@ export function createExternalStudy(db, deps) {
             .run(cursor, agent, now.toISOString(), result.skipped ? 'Some study records could not be read' : '', folder.id)
         }
       })
-      const config = settings({ ...folder, cursor }, deps.task(task.id), now)
+      const config = settings({ ...folder, cursor }, deps.task(task.id), now, enabled)
       writeIfChanged(folder.path, [KIT, 'workspace.json'], JSON.stringify(config, null, 2) + '\n', 512 * 1024)
       if (!rows.length && folder.error && folder.error !== 'Some study records could not be read') {
         db.prepare("UPDATE external_study_workspaces SET error='' WHERE id=?").run(folder.id)
@@ -437,20 +621,106 @@ export function createExternalStudy(db, deps) {
   }
 
   function sync(now = new Date()) {
-    for (const folder of active()) syncOne(folder, now)
+    for (const folder of active()) {
+      if (folder.task_id !== attachingTask) syncOne(folder, now)
+    }
   }
 
   function syncTask(id) {
+    if (id === attachingTask) return
     const folder = forTask(id)
     if (folder) syncOne({ ...folder, task_id: id }, new Date())
   }
 
+  function writeCourseManagement(root, taskId, externalManagement, saveChoice) {
+    const marker = [KIT, 'dsh-only.json']
+    const previousMarker = fileText(root, marker)
+    let markerChanged = false
+    try {
+      deps.write(() => {
+        saveChoice()
+        if (externalManagement) {
+          if (previousMarker !== null) {
+            rmSync(join(root, ...marker))
+            markerChanged = true
+          }
+          db.prepare('DELETE FROM study_course_host_access WHERE task_id=?').run(taskId)
+          return
+        }
+        const found = db.prepare('SELECT key FROM study_course_host_access WHERE task_id=?').get(taskId)
+        const key = found?.key || randomUUID() + randomUUID()
+        const nextMarker = JSON.stringify({ fingerprint: createHash('sha256').update(key).digest('hex') }) + '\n'
+        if (nextMarker !== previousMarker) {
+          writeLocalFile(join(root, ...marker), nextMarker)
+          markerChanged = true
+        }
+        db.prepare('INSERT OR IGNORE INTO study_course_host_access VALUES (?,?)').run(taskId, key)
+      })
+    } catch (error) {
+      if (markerChanged) {
+        if (previousMarker === null) rmSync(join(root, ...marker), { force: true })
+        else writeIfChanged(root, marker, previousMarker)
+      }
+      throw error
+    }
+  }
+
+  function setCourseManagement(taskId, externalManagement, saveChoice, changes = []) {
+    assertTaskIdle(taskId)
+    const folder = forTask(taskId)
+    if (!folder || isMissing(folder.path, folder.id)) throw new ExternalStudyInputError('找不到此课程的活动学习目录。')
+    writeCourseManagement(folder.path, taskId, externalManagement, () => {
+      installKit(folder.path, folder.id, changes)
+      saveChoice()
+    })
+    syncTask(taskId)
+  }
+
+  function groupCommand(taskId, operation, values = {}) {
+    assertTaskIdle(taskId)
+    const folder = forTask(taskId)
+    if (!folder || isMissing(folder.path, folder.id)) throw new ExternalStudyInputError('找不到此课程的活动学习目录。')
+    const command = {
+      status: [], acquire: [], release: [], next: [String(values.count ?? 5)], pick: ['-'],
+      add: ['-'], answer: [String(values.roundId || ''), '-'], 'end-round': [String(values.roundId || '')], finish: [],
+    }
+    if (!Object.hasOwn(command, operation)) throw new ExternalStudyInputError('不支持的课程操作。')
+    let key = db.prepare('SELECT key FROM study_course_host_access WHERE task_id=?').get(taskId)?.key
+    if (!key && deps.dshOnly?.(taskId)) {
+      setCourseManagement(taskId, false, () => {})
+      key = db.prepare('SELECT key FROM study_course_host_access WHERE task_id=?').get(taskId)?.key
+    }
+    const env = { ...process.env, LP_STUDY_COURSE_ROOT: folder.path,
+      LP_STUDY_HOLDER: trimText(values.holder, 100), LP_STUDY_HOST_KEY: key || '' }
+    if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
+    const script = fileURLToPath(new URL(kitFiles['study.mjs'], import.meta.url))
+    const result = spawnSync(process.execPath, [script, operation, ...command[operation]], {
+      cwd: folder.path, input: JSON.stringify(values.payload ?? null), encoding: 'utf8', env,
+      timeout: 20000, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
+    })
+    if (result.status !== 0) {
+      const detail = result.stderr?.match(/^Error: (.+)$/m)?.[1]
+      throw new ExternalStudyInputError(detail || '课程工具执行失败。')
+    }
+    if (['answer', 'finish'].includes(operation)) syncTask(taskId)
+    return JSON.parse(result.stdout)
+  }
+
   function list() {
-    return active().map((folder) => {
+    return active().filter((folder) => !deps.dshOnly?.(folder.task_id)).map((folder) => {
       const { id, path, agent, last_sync: lastSync, task_id: taskId, error } = folder
-      return { id, path, taskId, title: deps.task(taskId).title, agent, lastSync, error, missing: isMissing(path, id) }
+      return { id, path, taskId, title: deps.task(taskId).title, agent, lastSync, error,
+        shared: Boolean(folder.shared), parentGroupId: deps.groupOf?.(taskId) || null, missing: isMissing(path, id) }
     })
   }
 
-  return { list, prepare, attach, relocate, detach, sync, syncTask, forTask, isManaged: (id) => attachingTask === id || Boolean(forTask(id)) }
+  function refreshTaskKit(taskId) {
+    const folder = forTask(taskId)
+    if (!folder || isMissing(folder.path, folder.id)) return
+    if (deps.dshOnly?.(taskId)) setCourseManagement(taskId, false, () => {})
+    else installKit(folder.path, folder.id, [])
+  }
+
+  return { list, prepare, attach, relocate, detach, sync, syncTask, forTask, migrateIntoGroup, setCourseManagement, groupCommand, refreshTaskKit,
+    isManaged: (id) => attachingTask === id || Boolean(forTask(id)) }
 }

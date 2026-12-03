@@ -1,6 +1,7 @@
 function ExternalStudyTab({ t, onReload }) {
   const [folders, setFolders] = React.useState(null);
   const [tasks, setTasks] = React.useState([]);
+  const [groups, setGroups] = React.useState([]);
   const [form, setForm] = React.useState(null);
   const [preview, setPreview] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
@@ -8,9 +9,13 @@ function ExternalStudyTab({ t, onReload }) {
   const longRequest = { timeout: 130000, retries: 0 };
   const fail = (reason) => setError(reason.message);
   const load = () => api('external-studies').then(setFolders).catch(fail);
+  const loadTargets = () => Promise.all([
+    api('study-tasks', undefined, { fresh: true }).then(setTasks),
+    api('study-groups', undefined, { fresh: true }).then(setGroups),
+  ]).catch(fail);
   React.useEffect(() => {
     load();
-    api('study-tasks').then(setTasks).catch(fail);
+    loadTargets();
     const timer = setInterval(load, 15000);
     return () => clearInterval(timer);
   }, []);
@@ -35,7 +40,7 @@ function ExternalStudyTab({ t, onReload }) {
     setPreview(null);
     load();
     onReload();
-    return api('study-tasks', undefined, { fresh: true }).then(setTasks);
+    return loadTargets();
   };
   const attach = (details) =>
     api('external-study.attach', { ...form, revision: details.revision, append: details.needsApproval }, longRequest).then(afterChange);
@@ -44,7 +49,14 @@ function ExternalStudyTab({ t, onReload }) {
       await api('external-study.relocate', { id: form.folder.id, path: form.path });
       return afterChange();
     }
-    if (preview) return attach(preview);
+    if (preview) {
+      try {
+        return await attach(preview);
+      } catch (error) {
+        if (form.refreshId) setPreview(await api('external-study.preview', form));
+        throw error;
+      }
+    }
     const details = await api('external-study.preview', form);
     if (!details.needsApproval && !details.transfer) return attach(details);
     setPreview(details);
@@ -56,7 +68,18 @@ function ExternalStudyTab({ t, onReload }) {
     const opened = await api('external-study.open', { id: folder.id });
     if (!opened) throw new Error(t('studyExternalOpenFailed'));
   });
+  const refreshPreset = (folder) => perform(async () => {
+    const request = { path: folder.path, refreshId: folder.id, groupId: folder.groupId };
+    const details = await api('external-study.preview', request);
+    setForm(request);
+    setPreview(details);
+  });
   const displayUpdatedAt = (value) => value ? new Date(value).toLocaleString() : t('studyExternalWaiting');
+  const shareTarget = (value) => {
+    const group = groups.find((item) => item.id === value);
+    const task = tasks.find((item) => item.id === value);
+    update({ groupId: group?.id || '', taskId: task?.id || '', path: group?.root || task?.workspacePath || '' });
+  };
   const errorMessage = error ? h('p', { className: 'lp-err', role: 'alert' }, error) : null;
   return h('div', { className: 'lp-body lp-external-workspaces' },
     h('div', { className: 'lp-group' },
@@ -66,6 +89,9 @@ function ExternalStudyTab({ t, onReload }) {
           h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
             onClick: () => perform(() => api('external-study.sync', {}).then((next) => { setFolders(next); return onReload(); })),
           }, t('studyExternalSync')),
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
+            onClick: () => { setError(''); setForm({ path: '', taskId: '', groupId: '', share: true }); loadTargets(); },
+          }, t('studyExternalShare')),
           h('button', { className: 'lp-btn', type: 'button', disabled: busy,
             onClick: () => { setError(''); setForm({ path: '', title: '', taskId: '', template: 'list' }); },
           }, t('studyExternalImport')),
@@ -77,47 +103,67 @@ function ExternalStudyTab({ t, onReload }) {
             h('div', { className: 'lp-external-info' },
               h('strong', null, folder.title),
               h('div', { className: 'lp-meta lp-external-path', title: folder.path }, folder.path),
-              h('div', { className: 'lp-meta' }, [folder.agent || t('studyExternalAgentPending'),
-                folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)].join(' · ')),
+              h('div', { className: 'lp-meta' }, (folder.groupId
+                ? [t('studyGroupSection'), folder.missing ? t('studyExternalMissing') : t('studyExternalShared')]
+                : [folder.shared ? t('studyExternalShared') : folder.agent || t('studyExternalAgentPending'),
+                  folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)]).join(' · ')),
               folder.error && !folder.missing ? h('div', { className: 'lp-err' }, folder.error) : null,
             ),
             h('div', { className: 'lp-external-actions' },
-              folder.missing
+              folder.missing && (folder.parentGroupId || folder.groupId) ? null : folder.missing
                 ? h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                   onClick: () => { setError(''); setForm({ folder, path: '' }); },
                 }, t('studyExternalRelocate'))
                 : h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: () => open(folder) }, t('studyExternalOpen')),
+              !folder.missing && h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => refreshPreset(folder) }, t('studyExternalRefreshPreset')),
               h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                 onClick: () => {
                   if (window.confirm(t('studyExternalDetachConfirm'))) {
-                    perform(() => api('external-study.detach', { id: folder.id }).then(afterChange));
+                    perform(() => (folder.parentGroupId
+                      ? api('study-group.management', { id: folder.parentGroupId, taskId: folder.taskId, externalManagement: false })
+                      : api('external-study.detach', { id: folder.id, groupId: folder.groupId })).then(afterChange));
                   }
                 },
-              }, t('studyExternalDetach')),
+              }, t(folder.parentGroupId ? 'studyGroupReturnToParent' : 'studyExternalDetach')),
             ),
           )),
     ),
-    form ? h(Modal, { title: t(form.folder ? 'studyExternalRelocate' : 'studyExternalImport'), onClose: close },
+    form ? h(Modal, { title: t(form.refreshId ? 'studyExternalRefreshPreset' : form.folder ? 'studyExternalRelocate' : form.share ? 'studyExternalShare' : 'studyExternalImport'), onClose: close },
       preview ? h('div', { className: 'lp-field' },
         h('strong', null, preview.taskTitle || preview.root),
         preview.transfer ? h('p', { className: 'lp-meta' }, t('studyExternalCopyNotice')) : null,
         preview.needsApproval ? h('div', null,
-          h('p', { className: 'lp-meta' }, t('studyExternalAppendNotice')),
+          h('p', { className: 'lp-meta' }, t(form.refreshId ? 'studyExternalRefreshNotice' : 'studyExternalAppendNotice')),
           h('pre', { className: 'lp-external-preview', tabIndex: 0 }, preview.preview),
         ) : null,
       ) : h('div', { className: 'lp-field' },
+        form.share ? dialogSelect(t('studyExternalTask'), {
+          value: form.groupId || form.taskId,
+          onChange: shareTarget,
+          disabled: busy,
+          options: [
+            { value: '', label: t('studyExternalPickExisting') },
+            ...groups.map((group) => ({ value: group.id, label: group.title + ' · ' + t('studyGroupSection') })),
+            ...tasks.map((task) => {
+              const parent = groups.find((group) => group.id === task.parentGroupId);
+              return { value: task.id, label: parent ? parent.title + ' / ' + task.title : task.title };
+            }),
+          ],
+        }) : null,
+        form.share ? h('p', { className: 'lp-meta' }, t(form.groupId ? 'studyExternalShareGroupNote' : 'studyExternalShareTaskNote')) : null,
         h('div', { className: 'lp-external-path-field' },
-          dialogField(t('studyExternalPath'), { value: form.path, onChange: (event) => update({ path: event.target.value }), disabled: busy }),
-          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: choose, disabled: busy }, t('studyExternalChoose')),
+          dialogField(t('studyExternalPath'), { value: form.path, onChange: (event) => update({ path: event.target.value }), disabled: busy, readOnly: Boolean(form.share) }),
+          !form.share && h('button', { className: 'lp-btn-ghost', type: 'button', onClick: choose, disabled: busy }, t('studyExternalChoose')),
         ),
-        form.folder ? null : dialogSelect(t('studyExternalTask'), {
+        !form.folder && !form.share ? dialogSelect(t('studyExternalImportTask'), {
           value: form.taskId,
           onChange: (taskId) => update({ taskId }),
           disabled: busy,
           options: [{ value: '', label: t('studyTaskNew') }, ...tasks.filter((task) => !task.externalWorkspaceId)
             .map((task) => ({ value: task.id, label: task.title }))],
-        }),
-        form.folder || form.taskId ? null : h('div', { className: 'lp-dialog-grid' },
+        }) : null,
+        form.folder || form.share || form.taskId ? null : h('div', { className: 'lp-dialog-grid' },
           dialogField(t('studyTaskTitle'), { value: form.title, onChange: (event) => update({ title: event.target.value }),
             placeholder: t('studyExternalDefaultTitle'), disabled: busy }),
           dialogSelect(t('studyTaskTemplate'), {
@@ -129,9 +175,10 @@ function ExternalStudyTab({ t, onReload }) {
       errorMessage,
       h(DialogActions, null,
         h('button', { className: 'lp-btn-ghost', type: 'button', onClick: close, disabled: busy }, t('cancel')),
-        preview ? h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => { setPreview(null); setError(''); }, disabled: busy }, t('studyExternalBack')) : null,
+      preview && !form.refreshId ? h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => { setPreview(null); setError(''); }, disabled: busy }, t('studyExternalBack')) : null,
         h('button', { className: 'lp-btn', type: 'button', onClick: submit, disabled: busy || !form.path.trim() },
-          t(busy ? 'loading' : form.folder ? 'save' : preview ? 'studyExternalConfirm' : 'studyExternalImport')),
+          t(busy ? 'loading' : form.refreshId ? 'studyExternalRefreshPreset' : form.folder ? 'save'
+            : form.share ? 'studyExternalShare' : preview ? 'studyExternalConfirm' : 'studyExternalImport')),
       ),
     ) : null,
   );

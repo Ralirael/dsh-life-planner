@@ -23,20 +23,7 @@ function safeJson(text, fallback) {
   try { return JSON.parse(text) ?? fallback } catch { return fallback }
 }
 
-export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading }) {
-  const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name)
-  // Question-bank bases ask questions; cards/points remain the item pools.
-  const table = studyQuestionTable(tables)
-  if (!table) throw new Error('knowledge.db needs a questions, cards or points table before questions can be asked')
-  const columns = conn.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name)
-  const hasLearned = columns.includes('learned')
-  const label = table === 'cards' ? 'front' : table === 'questions' ? 'prompt' : 'title'
-  const detail = table === 'cards' ? 'back' : table === 'questions' ? 'answer' : 'detail'
-  const extraName = table === 'cards' ? 'extra' : 'explanation'
-  const extra = columns.includes(extraName) ? extraName : 'NULL'
-  const optionColumn = table === 'questions' && columns.includes('options') ? 'options' : 'NULL'
-  const sourceColumn = columns.includes('source') ? 'source' : 'NULL'
-  const baseColumns = `id, ${label} AS prompt, ${detail} AS answer, ${extra} AS extra, ${optionColumn} AS optionsRaw, proficiency, ${sourceColumn} AS source`
+function dailyQuestionRows(conn, { table, tables, baseColumns, hasLearned, take, wantNew, wantReview }) {
   const fetch = (where, order, limit, alreadyPicked = []) => {
     if (limit <= 0) return []
     const exclude = alreadyPicked.map(() => '?').join(',')
@@ -66,8 +53,35 @@ export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grad
   if (roomNew > 0 && hasLearned) {
     newRows.push(...fetch('proficiency < 10 AND learned = 0', 'RANDOM()', roomNew, newRows))
   }
-  const rows = [...newRows, ...reviewRows].slice(0, take)
-  const newIds = new Set(newRows.map((row) => row.id))
+  return [...newRows, ...reviewRows].slice(0, take)
+}
+
+function requestedQuestionRows(conn, table, baseColumns, itemIds) {
+  if (!Array.isArray(itemIds) || itemIds.length < 1 || itemIds.length > 20 ||
+      itemIds.some((id) => typeof id !== 'string' || !id.trim())) {
+    throw new Error('Provide 1–20 existing item IDs for a focused round')
+  }
+  const read = conn.prepare(`SELECT ${baseColumns} FROM ${table} WHERE id=? AND proficiency < 10`)
+  return [...new Set(itemIds)].map((id) => read.get(id)).filter(Boolean)
+}
+
+export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading, itemIds }) {
+  const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name)
+  const table = studyQuestionTable(tables)
+  if (!table) throw new Error('knowledge.db needs a questions, cards or points table before questions can be asked')
+  const columns = conn.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name)
+  const hasLearned = columns.includes('learned')
+  const label = table === 'cards' ? 'front' : table === 'questions' ? 'prompt' : 'title'
+  const detail = table === 'cards' ? 'back' : table === 'questions' ? 'answer' : 'detail'
+  const extraName = table === 'cards' ? 'extra' : 'explanation'
+  const extra = columns.includes(extraName) ? extraName : 'NULL'
+  const optionColumn = table === 'questions' && columns.includes('options') ? 'options' : 'NULL'
+  const sourceColumn = columns.includes('source') ? 'source' : 'NULL'
+  const baseColumns = `id, ${label} AS prompt, ${detail} AS answer, ${extra} AS extra, ${optionColumn} AS optionsRaw,
+    proficiency, ${sourceColumn} AS source, ${hasLearned ? 'learned = 0' : '0'} AS isNew`
+  const rows = itemIds === undefined
+    ? dailyQuestionRows(conn, { table, tables, baseColumns, hasLearned, take, wantNew, wantReview })
+    : requestedQuestionRows(conn, table, baseColumns, itemIds)
   const count = (where) => conn.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).get().n
   const poolNew = hasLearned ? count('proficiency < 10 AND learned = 0') : 0
   const poolReview = count(`proficiency < 10${hasLearned ? ' AND learned = 1' : ''}`)
@@ -88,7 +102,7 @@ export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grad
       extra: row.extra || '',
       source: row.source || '',
       sources: (sources?.all(table, String(row.id)) || []).map((entry) => safeJson(entry.detail, null)).filter(Boolean),
-      isNew: newIds.has(row.id),
+      isNew: Boolean(row.isNew),
       options:
         table === 'cards'
           ? [row.answer, ...pickOptions.all(row.id, row.answer).map((entry) => entry.answer)]
@@ -97,6 +111,19 @@ export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grad
             : [],
     })),
   }
+}
+
+function applyMastery(conn, table, row, correct, hasLearned, at) {
+  const previous = clampMastery(row.proficiency)
+  const locked = previous === 0 && Date.parse(row.updated_at) + 3 * 86400000 > at.getTime()
+  if (correct === null || (correct && locked)) {
+    if (hasLearned) conn.prepare(`UPDATE ${table} SET learned=1 WHERE id=?`).run(row.id)
+    return { next: previous, locked }
+  }
+  const next = clampMastery(previous + (correct ? 1 : -1))
+  conn.prepare(`UPDATE ${table} SET proficiency=?, updated_at=?${hasLearned ? ', learned=1' : ''} WHERE id=?`)
+    .run(next, at.toISOString(), row.id)
+  return { next, locked }
 }
 
 export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Date()) {
@@ -115,24 +142,8 @@ export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Da
     )
     .get(itemId)
   if (!row) throw new Error(`item not found: ${itemId}`)
-  const previous = clampMastery(row.proficiency)
   const isNew = hasLearned ? Number(row.learned) === 0 : false
-  // The zero-lock lasts three days from the last time the item was answered.
-  const lockedUntil = row.updated_at ? new Date(new Date(row.updated_at).getTime() + 3 * 86400000) : null
-  const locked = previous === 0 && lockedUntil && lockedUntil.getTime() > at.getTime()
-  let next = previous
-  if (!neutral) next = correct ? (locked ? 0 : Math.min(10, previous + 1)) : Math.max(0, previous - 1)
-  if (neutral || (correct && locked)) {
-    // Neutral and locked answers keep the previous mastery timestamp.
-    if (hasLearned) conn.prepare(`UPDATE ${table} SET learned=1 WHERE id=?`).run(itemId)
-  } else {
-    const stamp = at.toISOString()
-    if (hasLearned) {
-      conn.prepare(`UPDATE ${table} SET proficiency=?, updated_at=?, learned=1 WHERE id=?`).run(next, stamp, itemId)
-    } else {
-      conn.prepare(`UPDATE ${table} SET proficiency=?, updated_at=? WHERE id=?`).run(next, stamp, itemId)
-    }
-  }
+  const { next, locked } = applyMastery(conn, table, row, neutral ? null : correct, hasLearned, at)
   // A question additionally moves the knowledge points it covers, so the
   // outline reflects what the answers showed.
   if (table === 'questions' && !neutral && tables.includes('question_points') && tables.includes('points')) {
@@ -140,15 +151,10 @@ export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Da
     if (links.length > 0) {
       const pointColumns = conn.prepare('PRAGMA table_info(points)').all().map((entry) => entry.name)
       const pointLearned = pointColumns.includes('learned')
-      const readPoint = conn.prepare('SELECT proficiency FROM points WHERE id=?')
-      const stamp = at.toISOString()
+      const readPoint = conn.prepare('SELECT id,proficiency,updated_at FROM points WHERE id=?')
       for (const link of links) {
         const point = readPoint.get(link.point_id)
-        if (!point) continue
-        const previousPoint = clampMastery(point.proficiency)
-        const nextPoint = correct ? Math.min(10, previousPoint + 1) : Math.max(0, previousPoint - 1)
-        if (pointLearned) conn.prepare('UPDATE points SET proficiency=?, learned=1, updated_at=? WHERE id=?').run(nextPoint, stamp, link.point_id)
-        else conn.prepare('UPDATE points SET proficiency=?, updated_at=? WHERE id=?').run(nextPoint, stamp, link.point_id)
+        if (point) applyMastery(conn, 'points', point, correct, pointLearned, at)
       }
     }
   }

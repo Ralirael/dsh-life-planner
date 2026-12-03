@@ -1,13 +1,13 @@
 // api.js — generated from the original single-file client; edit here, then run node build-client.mjs.
-// Requests are retried on transport and 5xx failures, de-duplicated per GET and
-// bounded in time so a hung socket can never freeze a panel.
+// Reads can retry after a transport failure. A write may already have committed
+// when its response is lost, so a new write requires an explicit user action.
 const API_TIMEOUT_MS = 15000;
 const API_INFLIGHT = new Map();
 
 function api(method, body, { fresh = false, timeout = API_TIMEOUT_MS, retries = 2 } = {}) {
   const key = body === undefined && !fresh ? `GET ${method}` : '';
   if (key && API_INFLIGHT.has(key)) return API_INFLIGHT.get(key);
-  const request = apiRequest(method, body, retries, timeout);
+  const request = apiRequest(method, body, body === undefined ? retries : 0, timeout);
   if (key) {
     API_INFLIGHT.set(key, request);
     request.then(

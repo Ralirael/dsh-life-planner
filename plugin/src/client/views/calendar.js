@@ -112,7 +112,7 @@ function CalendarView(props) {
       if (!stopped && requested === generation) {
         if (next) setTodayInfo(next);
         setToday((previous) => dayKey(previous) === dayKey(new Date()) ? previous : new Date());
-        timer = setTimeout(refresh, next?.updating ? 2500 : 30000);
+        timer = setTimeout(refresh, !next || next.weatherUpdating || next.updating ? 2500 : 30000);
       }
     };
     refresh();

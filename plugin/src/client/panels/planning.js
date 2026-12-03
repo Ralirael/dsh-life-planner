@@ -451,9 +451,12 @@ function Panel(props) {
             window.dispatchEvent(new Event('lp-calendar-context-change'));
             setSettingsOpen(false);
           },
-          onImported: () => {
-            setSettingsOpen(false);
-            reload();
+          onImported: async ({ planApplied }) => {
+            const [data, updated] = await Promise.all([reloadData(), api('settings', undefined, { fresh: true })]);
+            if (planApplied) setPlanText(data.plan.bodyMarkdown || '');
+            setSettings(updated);
+            writePlannerCache({ settings: updated });
+            window.dispatchEvent(new Event('lp-calendar-context-change'));
           },
         })
       : null,

@@ -3,57 +3,33 @@ function SessionSwitch(props) {
   const sessionId = props.sessionId;
   const [enabled, setEnabled] = React.useState(false);
   const [trackedSession, setTrackedSession] = React.useState('');
+  const button = React.useRef(null);
 
   React.useEffect(() => {
     if (!sessionId) return undefined;
     let alive = true;
-    api('session?sessionId=' + encodeURIComponent(sessionId))
+    let timer;
+    let remaining = 12;
+    const recheck = () => { if (alive && remaining-- > 0) timer = setTimeout(read, 3000); };
+    const read = () => api('session?sessionId=' + encodeURIComponent(sessionId), undefined, { timeout: 5000, retries: 0 })
       .then((data) => {
         if (alive) {
           setEnabled(Boolean(data.enabled));
           setTrackedSession(data.studyTracking ? sessionId : '');
+          if (data.studyTrackingPending) recheck();
         }
       })
-      .catch(() => {});
+      .catch(recheck);
+    read();
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, [sessionId]);
 
   React.useEffect(() => {
     if (!sessionId || trackedSession !== sessionId) return undefined;
-    const tracker = globalThis.crypto.randomUUID();
-    let lastActivity = Date.now();
-    let running = false;
-    const post = (active) => {
-      if (!active && !running) return;
-      running = active;
-      fetch(new URL('life-planner/api/habit.beat', document.baseURI), {
-        method: 'POST', keepalive: true,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId, tracker, active }),
-      }).catch(() => {});
-    };
-    const tick = () => post(document.visibilityState === 'visible' && document.hasFocus() && Date.now() - lastActivity < 300000);
-    const activity = () => { lastActivity = Date.now(); if (!running) tick(); };
-    const stop = () => post(false);
-    const events = ['pointerdown', 'keydown', 'wheel'];
-    for (const event of events) document.addEventListener(event, activity, { passive: true });
-    document.addEventListener('visibilitychange', tick);
-    window.addEventListener('focus', activity);
-    window.addEventListener('blur', stop);
-    window.addEventListener('pagehide', stop);
-    const timer = setInterval(tick, 20000);
-    tick();
-    return () => {
-      clearInterval(timer);
-      for (const event of events) document.removeEventListener(event, activity);
-      document.removeEventListener('visibilitychange', tick);
-      window.removeEventListener('focus', activity);
-      window.removeEventListener('blur', stop);
-      window.removeEventListener('pagehide', stop);
-      stop();
-    };
+    return watchStudyActivity(sessionId, () => button.current);
   }, [sessionId, trackedSession]);
 
   const flip = () => {
@@ -66,6 +42,7 @@ function SessionSwitch(props) {
     'button',
     {
       className: 'lp-switch',
+      ref: button,
       type: 'button',
       role: 'switch',
       'aria-checked': String(enabled),
