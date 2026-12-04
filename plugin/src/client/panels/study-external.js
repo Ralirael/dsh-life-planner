@@ -74,6 +74,11 @@ function ExternalStudyTab({ t, onReload }) {
     setForm(request);
     setPreview(details);
   });
+  const togglePermission = (folder, capability, enabled, confirmKey) => {
+    if (enabled || window.confirm(t(confirmKey))) {
+      perform(() => api('external-study.permissions', { id: folder.id, capability, enabled: !enabled }).then(setFolders));
+    }
+  };
   const displayUpdatedAt = (value) => value ? new Date(value).toLocaleString() : t('studyExternalWaiting');
   const shareTarget = (value) => {
     const group = groups.find((item) => item.id === value);
@@ -108,8 +113,18 @@ function ExternalStudyTab({ t, onReload }) {
                 : [folder.shared ? t('studyExternalShared') : folder.agent || t('studyExternalAgentPending'),
                   folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)]).join(' · ')),
               folder.error && !folder.missing ? h('div', { className: 'lp-err' }, folder.error) : null,
+              folder.habitsShared ? h('div', { className: 'lp-meta' }, t('studyExternalHabitsShared')) : null,
+              folder.toolsShared ? h('div', { className: 'lp-meta' }, t('studyExternalToolsShared')) : null,
             ),
             h('div', { className: 'lp-external-actions' },
+              (!folder.missing || folder.habitsShared) && h('button', {
+                className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => togglePermission(folder, 'habits', folder.habitsShared, 'studyExternalHabitsConfirm'),
+              }, t(folder.habitsShared ? 'studyExternalHabitsRevoke' : 'studyExternalHabitsShare')),
+              (!folder.missing || folder.toolsShared) && h('button', {
+                className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => togglePermission(folder, 'tools', folder.toolsShared, 'studyExternalToolsConfirm'),
+              }, t(folder.toolsShared ? 'studyExternalToolsRevoke' : 'studyExternalToolsShare')),
               folder.missing && (folder.parentGroupId || folder.groupId) ? null : folder.missing
                 ? h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                   onClick: () => { setError(''); setForm({ folder, path: '' }); },

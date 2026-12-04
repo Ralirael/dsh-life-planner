@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scoreKnowledgeAnswer, selectKnowledgeQuestions, studyQuestionTable } from './study-knowledge.mjs'
-import { KIT, entry, knowledgeFile, readGroupSettings, readWorkspaceSettings, sourceDetails, studyDayInZone, trimText, validWeekEntry } from './study-workspace-protocol.mjs'
+import { KIT, entry, knowledgeFile, readGroupSettings, readWorkspaceSettings, requireHabitSummary, sourceDetails, studyDayInZone, trimText, validWeekEntry } from './study-workspace-protocol.mjs'
+import { studyToolClient } from './study-tool-client.mjs'
 
 const script = fileURLToPath(import.meta.url)
 const hostCourseRoot = basename(script) === 'study-workspace-agent.mjs' ? process.env.LP_STUDY_COURSE_ROOT : undefined
@@ -35,6 +37,13 @@ function checkHostAccess() {
   throw new Error('This course is available through the DSH parent study conversation only, unless its parent folder is shared.')
 }
 checkHostAccess()
+if (['habits', 'tools', 'call', 'result'].includes(command)) {
+  if (settings.activeRoot && relative(root, settings.activeRoot)) throw new Error('This is no longer the active study workspace.')
+  const result = command === 'habits' ? requireHabitSummary(settings, today) :
+    await studyToolClient(root, settings, command, [first, second])
+  console.log(JSON.stringify(result))
+  process.exit(0)
+}
 
 function readInput(value) {
   if (value === '-') {
@@ -150,6 +159,8 @@ function status() {
     occupiedUntil: lease?.expires > Date.now() ? new Date(lease.expires).toISOString() : null,
     grouped: Boolean(settings.grouped),
     shared: Boolean(settings.shared),
+    habitsShared: settings.habits?.day === today,
+    toolsShared: Boolean(settings.toolGrant),
   }
 }
 
@@ -235,7 +246,7 @@ function isScheduledForLater() {
   return settings.scheduled && (!settings.scheduledAt || Date.parse(settings.scheduledAt) > now.getTime())
 }
 
-function nextRound(count, itemIds) {
+function nextRound(count, itemIds, mix = {}) {
   if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before asking questions.')
   const existing = db.prepare('SELECT id,questions FROM lp_external_rounds WHERE workspace_id=? AND finished=0').get(settings.id)
   if (existing) {
@@ -245,13 +256,34 @@ function nextRound(count, itemIds) {
   if (!studyQuestionTable(tables())) return { questions: [], needsMaterials: true }
   const take = Math.max(1, Math.min(20, Math.trunc(Number(count)) || 5))
   const current = status()
-  const wantNew = Math.max(0, Math.min(take, current.target.newTarget - current.answeredNew))
-  const wantReview = Math.max(0, Math.min(take - wantNew, current.target.reviewTarget - current.answeredReview))
+  const wantNew = Math.max(0, Math.min(take, Number.isInteger(mix.newCount) ? mix.newCount : current.target.newTarget - current.answeredNew))
+  const wantReview = Math.max(0, Math.min(take - wantNew, Number.isInteger(mix.reviewCount) ? mix.reviewCount : current.target.reviewTarget - current.answeredReview))
   const result = selectKnowledgeQuestions(db, { take, wantNew, wantReview, grading: settings.grading, itemIds })
   if (!result.questions.length) return result
   const id = randomUUID()
   db.prepare('INSERT INTO lp_external_rounds (id,workspace_id,questions) VALUES (?,?,?)').run(id, settings.id, JSON.stringify(result.questions))
   return { ...result, roundId: id }
+}
+
+function recordSources(entries) {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 200) throw new Error('Provide 1–200 citations.')
+  db.exec(`CREATE TABLE IF NOT EXISTS item_provenance (
+    kind TEXT NOT NULL, item_id TEXT NOT NULL, shelf_id TEXT NOT NULL, locator TEXT NOT NULL, detail TEXT NOT NULL,
+    PRIMARY KEY (kind,item_id,shelf_id,locator)
+  ); CREATE INDEX IF NOT EXISTS item_provenance_item ON item_provenance(kind,item_id)`)
+  const insert = db.prepare('INSERT OR REPLACE INTO item_provenance VALUES (?,?,?,?,?)')
+  for (const item of entries) {
+    const kind = item?.kind || item?.table
+    const id = trimText(item?.itemId, 160)
+    if (!['cards', 'points', 'questions'].includes(kind) || !tables().includes(kind) ||
+        !id || !db.prepare('SELECT 1 FROM ' + kind + ' WHERE id=?').get(id)) throw new Error('The cited knowledge item was not found.')
+    const [detail] = workspaceSources([item.source || item])
+    if (!detail) throw new Error('Provide a verified shelf item or source locator.')
+    const locator = detail.shelfId ? [detail.file, detail.pdfPage, detail.bookPage, detail.section] :
+      [detail.path, detail.url, detail.file, detail.pdfPage, detail.bookPage, detail.section]
+    insert.run(kind, id, detail.shelfId || '', JSON.stringify(locator), JSON.stringify(detail))
+  }
+  return { count: entries.length }
 }
 
 function recordAnswers(roundId, input) {
@@ -265,11 +297,12 @@ function recordAnswers(roundId, input) {
     const id = String(answer?.itemId ?? '')
     const question = questions.get(id)
     if (!question) throw new Error('Answer item does not belong to this round: ' + id)
-    if (!['correct', 'incorrect', 'partial'].includes(answer.verdict)) throw new Error('Unknown grading verdict')
+    const verdict = answer.verdict ?? (typeof answer.correct === 'boolean' ? (answer.correct ? 'correct' : 'incorrect') : undefined)
+    if (!['correct', 'incorrect', 'partial'].includes(verdict)) throw new Error('Unknown grading verdict')
     if (!writeAnswer.run(roundId, id).changes) continue
     if (round.finished) throw new Error('Round closed before this item was answered')
     if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before grading.')
-    const score = scoreKnowledgeAnswer(db, question.itemId, answer.verdict, settings.grading, now)
+    const score = scoreKnowledgeAnswer(db, question.itemId, verdict, settings.grading, now)
     const detail = { itemId: id, isNew: score.isNew, correct: score.correct, mastered: score.mastered }
     if (score.correct !== true && !score.mastered) {
       const options = (question.options || []).map((option, index) => (index + 1) + '. ' + option)
@@ -309,6 +342,35 @@ function weekPlan(values) {
   return { queued: values.length }
 }
 
+function runProgram() {
+  const current = readWorkspaceSettings(root)
+  const parent = dirname(root)
+  const fromGroup = process.env.LP_STUDY_GROUP_ROOT && !relative(parent, process.env.LP_STUDY_GROUP_ROOT)
+    ? readGroupSettings(parent) : null
+  const groupAuthorized = fromGroup?.active && fromGroup.toolGrant && !relative(parent, fromGroup.root) &&
+    fromGroup.tasks.some((task) => task.workspaceId === current?.id && task.folder === basename(root) && !task.missing)
+  if (!current?.toolGrant && !groupAuthorized) throw new Error('Enable study tools for this workspace first.')
+  const filename = relative(root, resolve(root, first || ''))
+  if (!filename || isAbsolute(filename) || filename.startsWith('..' + sep) || filename.split(sep).includes(KIT) || !filename.endsWith('.mjs')) {
+    throw new Error('Pass a .mjs file inside the course workspace.')
+  }
+  const program = entry(root, filename.split(sep), 'file', maxInput)
+  if (!program) throw new Error('Study program file not found.')
+  // Validate and renew the same course lease. Release the SQLite transaction
+  // before launching the local program so it can open the knowledge database.
+  transaction(() => {})
+  const env = { ...process.env, LP_WORKSPACE: root }
+  delete env.LP_STUDY_HOST_KEY
+  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
+  const started = Date.now()
+  const result = spawnSync(process.execPath, [program], { cwd: root, env, windowsHide: true,
+    encoding: 'utf8', timeout: Math.max(1000, Math.min(120000, Math.trunc(Number(second)) || 120000)), maxBuffer: maxInput })
+  return {
+    exitCode: result.status, durationMs: Date.now() - started, error: result.error?.message || '',
+    stdout: String(result.stdout || '').slice(0, 8000), stderr: String(result.stderr || '').slice(0, 8000),
+  }
+}
+
 const actions = {
   status,
   acquire: (parentOnly) => {
@@ -331,8 +393,9 @@ const actions = {
     return { agent }
   },
   add: () => addItems(readInput(first)),
-  next: () => nextRound(first),
+  next: () => nextRound(first, undefined, second ? readInput(second) || {} : {}),
   pick: () => nextRound(undefined, readInput(first)),
+  sources: () => recordSources(readInput(first)),
   answer: () => recordAnswers(first, readInput(second)),
   'end-round': () => endRound(first),
   finish: () => {
@@ -343,8 +406,8 @@ const actions = {
   week: () => weekPlan(readInput(first)),
 }
 try {
-  if (!Object.hasOwn(actions, command)) throw new Error('Commands: ' + Object.keys(actions).join(', '))
-  const result = command === 'status' ? status() : transaction(actions[command])
+  if (!Object.hasOwn(actions, command) && command !== 'run') throw new Error('Commands: ' + [...Object.keys(actions), 'run', 'habits', 'tools', 'call', 'result'].join(', '))
+  const result = command === 'status' ? status() : command === 'run' ? runProgram() : transaction(actions[command])
   console.log(JSON.stringify(result))
 } finally {
   db.close()

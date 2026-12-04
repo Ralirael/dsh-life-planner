@@ -10,7 +10,7 @@
 import { DatabaseSync, backup } from 'node:sqlite'
 import z from '@deepseek-ai/schemastery'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, cpSync, writeFileSync, chmodSync, statSync, rmSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, cpSync, writeFileSync, chmodSync, statSync, rmSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative as relativePath, resolve, sep, toNamespacedPath } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,8 +20,11 @@ import { fetchCalendarContext, deepSeekAdvice } from './src/host/daily-advice.js
 import { calendarAdvice, calendarWithWeather, mergeCalendarDays, shouldRefreshCalendar, shouldRetryWeather } from './src/host/calendar-advice.js'
 import { clampMastery, selectKnowledgeQuestions, studyQuestionTable } from './src/host/study-knowledge.mjs'
 import { chooseStudyFolder, createExternalStudy, ExternalStudyInputError } from './src/host/external-study.mjs'
+import { createExternalStudyPermissions } from './src/host/external-study-permissions.mjs'
+import { createExternalStudyRequests } from './src/host/external-study-requests.mjs'
+import { createExternalStudyTools, safeStudyPath } from './src/host/external-study-tools.mjs'
 import { createStudyGroups } from './src/host/study-groups.mjs'
-import { trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
+import { WORKSPACE_ID, trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
 import { macNotificationScript, sendWindowsToast } from './src/host/system-notifications.js'
 import { createReminderQueue } from './src/host/reminder-queue.js'
 import { APPEARANCE_KEYS, BACKUP_REQUEST_LIMIT, PlannerBackupError, exportBackup, prepareBackup, validateImportedTaskGraph } from './src/host/planner-backup.js'
@@ -49,6 +52,7 @@ let runtimeConfig = { studyMode: true, studyPanel: true, studyDailyMinutes: 60 }
 
 const HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(HOME, 'life-planner')
+const STUDY_WORKSPACES_DIR = join(HOME, 'life-planner-workspaces')
 const DB_FILE = join(DATA_DIR, 'data.db')
 const LEGACY_JSON = join(DATA_DIR, 'data.json')
 const LEGACY_PLAN = join(DATA_DIR, 'plan.md')
@@ -1202,6 +1206,15 @@ function createStore({ backupOnOpen = true } = {}) {
     const row = db.prepare('SELECT * FROM study_tasks WHERE id=?').get(id)
     if (!row) throw new Error(`study task not found: ${id}`)
     return row
+  }
+
+  function studyTaskAtWorkspace(path) {
+    const exact = db.prepare('SELECT * FROM study_tasks WHERE workspace_path=?').get(path)
+    if (exact) return exact
+    const target = realpathSync(path)
+    return db.prepare('SELECT * FROM study_tasks').all().find((task) => {
+      try { return !relativePath(target, realpathSync(task.workspace_path)) } catch { return false }
+    })
   }
 
   function requireConversationStudyTask(id) {
@@ -2460,6 +2473,19 @@ function createStore({ backupOnOpen = true } = {}) {
       return { id, title, workspacePath, template, grading, subjectId }
     },
 
+    updateSharedStudyRegistration(task, input) {
+      if (input.template && normalizeTemplate(input.template) !== task.template) {
+        throw new Error('Change the knowledge template in DSH.')
+      }
+      let { dailyNew, dailyReview } = input
+      if (dailyNew === undefined && dailyReview === undefined && Number.isFinite(Number(input.dailyTarget))) {
+        const total = Math.max(1, Math.min(200, Math.round(Number(input.dailyTarget))))
+        dailyNew = Math.max(1, Math.round(total / 3))
+        dailyReview = total - dailyNew
+      }
+      return this.updateStudyTask(task.id, { title: input.title, grading: input.grading, dailyNew, dailyReview })
+    },
+
     scheduleStudyTask(id, future, startAt) {
       const row = requireStudyTaskRow(id)
       const now = new Date()
@@ -3039,7 +3065,7 @@ function createStore({ backupOnOpen = true } = {}) {
       return { path: target, bytes: buffer.length, truncated: text.length > cut, content: text.slice(0, cut) }
     },
 
-    importShelfToTask(shelfId, taskId) {
+    importShelfToTask(shelfId, taskId, { external = false } = {}) {
       const shelf = db.prepare('SELECT * FROM shelf_items WHERE id=?').get(shelfId)
       if (!shelf) throw new Error(`shelf item not found: ${shelfId}`)
       if (shelf.kind === 'url') throw new Error('a web page cannot be copied; shelve a local file instead')
@@ -3048,10 +3074,23 @@ function createStore({ backupOnOpen = true } = {}) {
       if (!existsSync(shelf.path)) throw new Error(`file not found: ${shelf.path}`)
       const source = resolve(shelf.path)
       const root = resolve(task.workspace_path)
+      const kind = shelf.kind === 'dir' ? 'directory' : 'file'
+      if (external) {
+        const sourceRoot = realpathSync(source)
+        const privateRoot = realpathSync(DATA_DIR)
+        const overlaps = (from, to) => {
+          const path = relativePath(from, to)
+          return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep))
+        }
+        if (overlaps(privateRoot, sourceRoot) || overlaps(sourceRoot, privateRoot) || relativePath(source, sourceRoot)) {
+          throw new Error('This shelf path cannot be imported through the external study interface.')
+        }
+      }
       const inside = relativePath(root, source)
       // Already inside the workspace: workspace-scoped tools can read it as is,
       // so copying would only duplicate the files.
       if (inside !== '..' && !inside.startsWith('..' + sep) && !isAbsolute(inside)) {
+        if (external) safeStudyPath(root, source, { kind })
         return { shelfId, taskId, target: source, relative: inside || '.', copied: false }
       }
       const targetDir = join(root, 'learning', 'materials', createHash('sha256').update(shelf.id).digest('hex').slice(0, 24))
@@ -3062,9 +3101,16 @@ function createStore({ backupOnOpen = true } = {}) {
       if (!targetInsideSource.startsWith('..') && !isAbsolute(targetInsideSource)) {
         throw new Error('cannot copy a folder into one of its own subfolders; mount the workspace root instead')
       }
+      if (external) safeStudyPath(root, target, { kind, create: true })
       mkdirSync(targetDir, { recursive: true })
       if (shelf.kind === 'dir') {
-        cpSync(source, target, { recursive: true, force: true })
+        cpSync(source, target, { recursive: true, force: true, filter: external ? (from, to) => {
+          const stat = lstatSync(from)
+          if (stat.isSymbolicLink() || ['.dsh-study', '.git'].includes(basename(from).toLowerCase()) ||
+              (!stat.isDirectory() && !stat.isFile())) return false
+          safeStudyPath(root, to, { kind: stat.isDirectory() ? 'directory' : 'file', create: true })
+          return true
+        } : undefined })
       } else {
         cpSync(source, target, { force: true })
       }
@@ -3102,6 +3148,69 @@ function createStore({ backupOnOpen = true } = {}) {
       })
     },
 
+    createStudyTask(input) {
+      const title = String(input.title || '').trim()
+      if (!title) throw new ExternalStudyInputError('请填写学习任务名称')
+      const dailyNew = input.dailyNew ?? 5
+      const dailyReview = input.dailyReview ?? 10
+      if (![dailyNew, dailyReview].every((value) => Number.isInteger(value) && value >= 0 && value <= 200) ||
+          dailyNew + dailyReview < 1) throw new ExternalStudyInputError('每日新学和复习目标各为 0–200 项，合计至少 1 项')
+      const template = normalizeTemplate(input.template ?? 'list')
+      if (!['list', 'tree', 'bank', 'custom'].includes(template) ||
+          !['strict', 'neutral', 'lenient'].includes(input.grading ?? 'neutral')) throw new Error('学习模板或判分严格度无效')
+      const subjectId = input.subjectId || null
+      if (subjectId && !db.prepare('SELECT 1 FROM subjects WHERE id=?').get(subjectId)) throw new Error('所选科目不存在')
+      const shelfIds = input.shelfIds ?? []
+      const hasShelf = db.prepare('SELECT 1 FROM shelf_items WHERE id=?')
+      if (!Array.isArray(shelfIds) || shelfIds.some((id) => typeof id !== 'string' || !hasShelf.get(id))) {
+        throw new Error('所选书架资料不存在')
+      }
+      const chosen = String(input.workspacePath || '').trim()
+      let workspacePath = chosen
+      let created = false
+      if (chosen) {
+        if (!isAbsolute(chosen) || !existsSync(chosen) || !statSync(chosen).isDirectory()) throw new ExternalStudyInputError('请选择已存在的工作区目录')
+        workspacePath = realpathSync(chosen)
+      } else {
+        const requestId = input.requestId ?? randomUUID()
+        if (typeof requestId !== 'string' || !WORKSPACE_ID.test(requestId)) throw new Error('新建请求无效')
+        mkdirSync(STUDY_WORKSPACES_DIR, { recursive: true, mode: 0o700 })
+        workspacePath = join(realpathSync(STUDY_WORKSPACES_DIR), 'task-' + requestId)
+        if (!existsSync(workspacePath)) {
+          mkdirSync(workspacePath, { mode: 0o700 })
+          created = true
+        } else if (lstatSync(workspacePath).isSymbolicLink()) {
+          throw new ExternalStudyInputError('自动工作区已被占用，请重新打开新建窗口')
+        }
+      }
+      try {
+        return write(() => {
+          const existing = studyTaskAtWorkspace(workspacePath)
+          if (existing && !chosen && input.requestId) return this.listStudyTasks().find((task) => task.id === existing.id)
+          if (existing) throw new ExternalStudyInputError('这个目录已有关联的学习任务。请选择新的目录，或留空来创建独立工作区')
+          if (studyGroups.ownsRoot(workspacePath)) throw new ExternalStudyInputError('此目录已用于任务分组，请选择其他工作区')
+          const task = this.registerStudyTask({ title, workspacePath, template, grading: input.grading, dailyNew, dailyReview })
+          if (subjectId) this.linkStudySubject(subjectId, task.id, true)
+          if (shelfIds.length) this.setStudyTaskMaterials(task.id, shelfIds)
+          if (input.future === true) this.scheduleStudyTask(task.id, true, input.startAt)
+          return this.listStudyTasks().find((row) => row.id === task.id)
+        })
+      } catch (error) {
+        if (created) {
+          try { rmdirSync(workspacePath) } catch { /* Leave any directory that acquired content. */ }
+        }
+        throw error
+      }
+    },
+
+    bindStudySession(sessionId, workspacePath) {
+      if (!isAbsolute(workspacePath || '') || !existsSync(workspacePath)) return
+      const task = studyTaskAtWorkspace(workspacePath)
+      if (!task || task.session_id || studyGroups.member.get(task.id)) return
+      if (db.prepare('SELECT 1 FROM study_tasks WHERE session_id=?').get(sessionId)) return
+      write(() => db.prepare('UPDATE study_tasks SET session_id=? WHERE id=? AND session_id IS NULL').run(sessionId, task.id))
+    },
+
     registerStudyTask(input) {
       const title = String(input.title || '').trim()
       const workspacePath = String(input.workspacePath || '').trim()
@@ -3112,17 +3221,17 @@ function createStore({ backupOnOpen = true } = {}) {
       if (!existsSync(workspacePath)) throw new Error(`workspace not found: ${workspacePath}`)
       if (!statSync(workspacePath).isDirectory()) throw new Error('workspacePath must be a directory')
       // The plugin's own data directory is never a learning workspace.
-      const dataRoot = resolve(DATA_DIR)
-      const target = resolve(workspacePath)
-      if (target === dataRoot || target.startsWith(`${dataRoot}${sep}`)) {
+      const target = realpathSync(workspacePath)
+      const relativeToData = relativePath(realpathSync(DATA_DIR), target)
+      if (!relativeToData || (!isAbsolute(relativeToData) && relativeToData !== '..' && !relativeToData.startsWith('..' + sep))) {
         throw new Error('workspacePath must not be inside the plugin data directory')
       }
-      if (studyGroups.ownsRoot(realpathSync(workspacePath))) throw new Error('父工作区请使用学习分组工具')
+      if (studyGroups.ownsRoot(target)) throw new Error('此目录已用于任务分组，请选择其他工作区')
       // A session owns exactly one task; the workspace path is only the fallback
       // key for older rows that never recorded a session.
       const existing =
         (sessionId && db.prepare('SELECT * FROM study_tasks WHERE session_id=?').get(sessionId)) ||
-        db.prepare('SELECT * FROM study_tasks WHERE workspace_path=?').get(workspacePath)
+        studyTaskAtWorkspace(workspacePath)
       if (existing && externalStudy.isManaged(existing.id)) throw new Error('该任务由外部工作区管理')
       const stamp = nowIso()
       const template = normalizeTemplate(input.template) || (existing ? existing.template : 'list')
@@ -3255,17 +3364,24 @@ function createStore({ backupOnOpen = true } = {}) {
       const byDay = new Map()
       const bySession = new Map()
       const hours = Array(24).fill(0)
+      let externalSeconds = 0
       for (const row of source) {
         const day = byDay.get(row.day) || { day: row.day, seconds: 0, segments: 0 }
         day.seconds += row.seconds
         day.segments += row.segments
         byDay.set(row.day, day)
         bySession.set(row.session_id, (bySession.get(row.session_id) || 0) + row.seconds)
+        if (row.session_id.startsWith('external-study:')) externalSeconds += row.seconds
         hours[row.hour] += row.seconds
       }
       const rows = Array.from(byDay.values(), (row) => ({ ...row, minutes: Math.round(row.seconds / 60) }))
       const titles = new Map(db.prepare('SELECT session_id,title FROM study_tasks WHERE session_id IS NOT NULL').all()
         .map((row) => [row.session_id, row.title]))
+      if (externalSeconds) {
+        for (const task of db.prepare('SELECT id,title FROM study_tasks').all()) {
+          titles.set('external-study:' + task.id, '外部 · ' + task.title)
+        }
+      }
       const sessions = [...bySession].filter(([, seconds]) => seconds > 0)
         .sort((a, b) => b[1] - a[1])
         .map(([id, seconds]) => ({ id, title: titles.get(id) || '', seconds }))
@@ -3298,6 +3414,7 @@ function createStore({ backupOnOpen = true } = {}) {
         sessions,
         hours: hours.map((seconds, hour) => ({ hour, seconds })),
         totalMinutes: Math.round(rows.reduce((sum, row) => sum + row.seconds, 0) / 60),
+        externalMinutes: Math.round(externalSeconds / 60),
         activeDays,
         streak,
         averageMinutes: activeDays ? Math.round(active.reduce((sum, row) => sum + row.seconds, 0) / (60 * activeDays)) : 0,
@@ -3354,6 +3471,11 @@ function createStore({ backupOnOpen = true } = {}) {
     resetData(scope = 'all') {
       const tables = ['plan', 'notifications', 'trash', 'study_plan', 'study_materials']
       if (scope === 'all') {
+        for (const folder of this.externalWorkspaces()) {
+          if (folder.habitsShared) studyPermissions.set(folder, 'habits', false)
+          if (folder.toolsShared) studyPermissions.set(folder, 'tools', false)
+        }
+        tables.push('external_study_permissions')
         tables.push('study_groups')
         tables.push('items', 'subjects', 'topics', 'mistakes', 'shelf_items', 'study_task_materials', 'study_tasks')
         tables.push('study_day_progress', 'study_day_targets')
@@ -3950,10 +4072,14 @@ function createStore({ backupOnOpen = true } = {}) {
       }
     },
   })
+  const studyPermissions = createExternalStudyPermissions(db, {
+    write, summary: (now) => store.studyHabitSummary(14, now), studyDay: studyDayKey,
+  })
   const externalStudy = createExternalStudy(db, {
     groupAt: (root) => studyGroups.ownsRoot(root),
     groupOf: (taskId) => studyGroups.member.get(taskId)?.group_id,
     dshOnly: (taskId) => Boolean(studyGroups.member.get(taskId)?.dsh_only),
+    habits: studyPermissions.data, toolGrant: studyPermissions.toolGrant, clearPermissions: studyPermissions.forget,
     allowIndependentCourse: (taskId) => studyGroups.allowIndependentCourse(taskId),
     recoverNative: (task) => nativeAnswers.recoverTask(task, new Date()),
     dataDir: realpathSync(DATA_DIR),
@@ -3998,7 +4124,7 @@ function createStore({ backupOnOpen = true } = {}) {
   })
   const studyGroups = createStudyGroups(db, {
     write, dataDir: realpathSync(DATA_DIR), studyDay: studyDayKey,
-    tasks: (now) => store.listStudyTasks(now), external: externalStudy,
+    tasks: (now) => store.listStudyTasks(now), external: externalStudy, permissions: studyPermissions,
   })
   store.sharedCourse = (id, session, path, operation, args) => {
     const task = requireStudyTaskRow(id)
@@ -4014,8 +4140,19 @@ function createStore({ backupOnOpen = true } = {}) {
     studyGroups.sync(now)
   }
   store.externalWorkspaces = () => [...externalStudy.list(), ...studyGroups.externalList()]
+    .map((folder) => ({ ...folder,
+      habitsShared: studyPermissions.enabled(folder.id, folder.path), toolsShared: Boolean(studyPermissions.toolGrant(folder.id, folder.path)) }))
+  store.setExternalCapability = (id, capability, enabled) => {
+    const folder = store.externalWorkspaces().find((item) => item.id === id)
+    if (enabled === true && folder && !folder.missing && ['habits', 'tools'].includes(capability)) {
+      if (folder.groupId) studyGroups.refreshSharedKit(id)
+      else externalStudy.refreshTaskKit(folder.taskId)
+    }
+    studyPermissions.set(folder, capability, enabled)
+    return store.externalWorkspaces()
+  }
   if (backupOnOpen) writeBackup(db)
-  return Object.assign(store, { externalStudy, studyGroups })
+  return Object.assign(store, { externalStudy, studyGroups, studyPermissions })
 }
 
 export async function configureStudyGroup({ title, root, courses }) {
@@ -4541,7 +4678,7 @@ function buildTools(store) {
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args, exec) {
           const group = store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath))
-          if (!group) throw new Error('当前对话没有父学习任务')
+          if (!group) throw new Error('当前对话没有关联的任务分组')
           for (const task of group.tasks) store.externalStudy.syncTask(task.id)
           store.studyGroups.sync()
           if (args.taskIds !== undefined) {
@@ -5062,7 +5199,17 @@ export function apply(ctx, config = {}) {
   // The plugin-level default seeds the settings table's default value.
   DEFAULT_SETTINGS.studyDailyMinutes = runtimeConfig.studyDailyMinutes
   const store = createStore()
+  const toolDefinitions = buildTools(store)
+  const studyRequests = createExternalStudyRequests({
+    folders: store.externalWorkspaces, grantFor: store.studyPermissions.toolGrant, hasGrants: store.studyPermissions.hasToolGrants,
+    execute: createExternalStudyTools(store, toolDefinitions, store.studyPermissions),
+  })
   ctx.effect(() => () => store.close())
+  if (runtimeConfig.studyPanel && runtimeConfig.studyMode) ctx.effect(() => {
+    const timer = setInterval(() => studyRequests.sync().catch((error) =>
+      console.warn('[life-planner] external study sync unavailable', error.code || error.name)), 2000)
+    return () => clearInterval(timer)
+  })
   const adviceController = new AbortController()
   let calendarJob
   let studyJob
@@ -5257,7 +5404,7 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  for (const entry of buildTools(store)) {
+  for (const entry of toolDefinitions) {
     const isStudyTool = entry.definition.name.startsWith('study_')
     ctx.effect(() =>
       ctx.tools.register(entry.definition, {
@@ -5306,8 +5453,10 @@ export function apply(ctx, config = {}) {
             // after deletion. The study page or the conversation creates one.
             // Only the session key is written; that is the key tools read.
             store.setSessionEnabled(info.id, true)
-            if (info.cwd && store.studyGroups.ownsRoot(info.cwd)) {
-              store.studyGroups.sessionGroup(info.id, info.cwd)
+            if (isAbsolute(info.cwd) && existsSync(info.cwd)) {
+              const root = realpathSync(info.cwd)
+              if (store.studyGroups.ownsRoot(root)) store.studyGroups.sessionGroup(info.id, root)
+              else store.bindStudySession(info.id, root)
             }
           }
         } catch (error) {
@@ -5537,7 +5686,13 @@ export function apply(ctx, config = {}) {
               }
               case 'external-study.sync': {
                 store.syncExternalStudies()
+                if (runtimeConfig.studyMode) await studyRequests.sync()
                 writeJson(res, 200, { ok: true, data: store.externalWorkspaces() })
+                return
+              }
+              case 'external-study.permissions': {
+                if (body.capability === 'tools' && body.enabled === true && !runtimeConfig.studyMode) throw new Error('学习模式已关闭。')
+                writeJson(res, 200, { ok: true, data: store.setExternalCapability(body.id, body.capability, body.enabled) })
                 return
               }
               case 'external-study.open': {
@@ -5608,6 +5763,10 @@ export function apply(ctx, config = {}) {
               }
               case 'studytask.register': {
                 writeJson(res, 200, { ok: true, data: store.registerStudyTask(body) })
+                return
+              }
+              case 'studytask.create': {
+                writeJson(res, 200, { ok: true, data: store.createStudyTask(body) })
                 return
               }
               case 'studytask.schedule': {
@@ -5872,7 +6031,7 @@ export function apply(ctx, config = {}) {
               writeJson(res, error.status, { ok: false, error: error.message })
               return
             }
-            if (method.startsWith('external-study.') || method.startsWith('study-group.')) {
+            if (method.startsWith('external-study.') || method.startsWith('study-group.') || method === 'studytask.create') {
               const detail = error instanceof ExternalStudyInputError ? error.message
                 : ['ENOENT', 'ENOTDIR'].includes(error?.code) ? '无法找到所选文件夹或其中的学习文件。'
                   : ['EPERM', 'EACCES'].includes(error?.code) ? '无法写入所选文件夹，请检查目录权限。' : null

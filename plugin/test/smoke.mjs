@@ -25,6 +25,7 @@ await mkdir(studySpace, { recursive: true })
 const { apply } = await import('../index.js')
 
 const tools = new Map()
+const events = new Map()
 const routes = []
 const injected = []
 const fakeWebServer = {
@@ -43,6 +44,10 @@ const makeChild = () => ({
   connection: fakeConnection,
 })
 const ctx = {
+  on(event, listener) {
+    events.set(event, listener)
+    return () => events.delete(event)
+  },
   effect(fn) {
     const dispose = fn()
     return typeof dispose === 'function' ? dispose : () => {}
@@ -826,6 +831,32 @@ const withSummary = await request('POST', '/life-planner/api/studytask.summary',
 assert(withSummary.json.data.summary.total === 1200, 'the summary is stored')
 const taskList = await request('GET', '/life-planner/api/study-tasks')
 assert(taskList.json.data.length >= 1, 'study tasks are listed')
+const createFromPanel = (input) => request('POST', '/life-planner/api/studytask.create', input)
+const blankRequest = {
+  requestId: '11111111-2222-4333-8444-555555555555', title: '预备学习任务',
+  template: 'tree', grading: 'strict', dailyNew: 3, dailyReview: 7,
+  subjectId: subject.json.data.id, shelfIds: [shelfUrl.json.data.id], future: true,
+}
+const blankStudy = await createFromPanel(blankRequest)
+const blankTask = blankStudy.json.data
+assert(blankStudy.status === 200 && blankTask.state === 'todo' && blankTask.template === 'tree' &&
+  blankTask.grading === 'strict' && blankTask.dailyNew === 3 && blankTask.dailyReview === 7 &&
+  blankTask.subjectId === blankRequest.subjectId && blankTask.materials[0].id === blankRequest.shelfIds[0] &&
+  readdirSync(blankTask.workspacePath).length === 0, 'study planning creates an empty workspace with all settings and its future status')
+assert((await createFromPanel(blankRequest)).json.data.id === blankTask.id, 'retrying automatic workspace creation preserves the same task')
+const attemptedOverwrite = await createFromPanel({ title: '不得覆盖', workspacePath: studySpace })
+assert(attemptedOverwrite.status === 400 && (await request('GET', '/life-planner/api/study-tasks')).json.data
+  .some((task) => task.id === registered.json.data.id && task.title === '背单词（改名）'),
+  'the panel rejects a folder belonging to an existing task without re-registering it')
+const badStart = await createFromPanel({ title: '不可保留的失败任务', future: true, startAt: new Date(Date.now() - 60000).toISOString() })
+assert(badStart.status === 400 && readdirSync(join(home, 'life-planner-workspaces')).length === 1 &&
+  !(await request('GET', '/life-planner/api/study-tasks')).json.data.some((task) => task.title === '不可保留的失败任务'),
+  'an invalid schedule rolls back the task, settings and newly made folder')
+events.get('agent/created')({ agent: { session: { id: 'attach-blank-task', preset: 'study-teach', cwd: blankTask.workspacePath } } })
+const afterBinding = (await request('GET', '/life-planner/api/study-tasks')).json.data.find((task) => task.id === blankTask.id)
+assert(afterBinding.sessionId === 'attach-blank-task' && afterBinding.grading === 'strict' &&
+  afterBinding.dailyNew === 3 && afterBinding.materials[0].id === blankRequest.shelfIds[0],
+  'opening the existing empty workspace binds the learning session without replacing panel settings')
 
 // --- only visible study conversations accumulate time -----------------------
 const beat = (sessionId, tracker, active, at) =>
@@ -2104,6 +2135,62 @@ const groupExternal = (args, input, holder = '') => {
   return JSON.parse(result.stdout)
 }
 assert(groupExternal(['status']).tasks.some((row) => row.id === nestedTask.id), 'the parent helper lists existing courses')
+const requestTool = async (root, script, name, payload) => {
+  const args = name === 'tools' ? ['tools'] : ['call', name, '-']
+  const child = startExternalNode(process.execPath, [script, ...args], { cwd: root, windowsHide: true })
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk })
+  let closed = false
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', (code) => { closed = true; resolve(code) })
+  })
+  child.stdin.end(payload === undefined ? undefined : JSON.stringify(payload))
+  const queue = join(root, '.dsh-study', 'tool-requests')
+  for (let i = 0; i < 100 && !closed; i++) {
+    if (existsSync(queue) && readdirSync(queue).some((file) => file.endsWith('.request.json'))) {
+      await post('external-study.sync', {})
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert(await done === 0, 'external bridge ' + name + ': ' + stderr)
+  return JSON.parse(stdout)
+}
+const externalPermissions = (id, capability, enabled = true) => post('external-study.permissions', { id, capability, enabled })
+const missingHabits = runExternalNode(process.execPath, [groupKit, 'habits'], { cwd: groupRoot, encoding: 'utf8', windowsHide: true })
+assert(missingHabits.status !== 0 && missingHabits.stderr.includes('not shared'),
+  'sharing a parent never shares private habit data without authorization')
+assert((await externalPermissions(parent.id, 'habits')).status === 200, 'the owner can share a group habit summary separately')
+const approvedHabits = groupExternal(['habits'])
+assert(approvedHabits.windowDays === 14 && !Object.hasOwn(approvedHabits, 'sessions') &&
+  !Object.hasOwn(approvedHabits, 'hours') && !groupExternal(['status']).toolsShared,
+  'habit sharing exposes an anonymized summary and leaves the broader tools disabled')
+assert((await externalPermissions(parent.id, 'tools')).status === 200, 'the owner can authorize the full DSH study tools')
+const catalog = (await requestTool(groupRoot, groupKit, 'tools')).data.tools
+assert([...tools.keys()].filter((name) => name.startsWith('study_')).every((name) => catalog.some((tool) => tool.name === name)),
+  'the external discovery list provides an interface or equivalent for every native study tool')
+assert(catalog.every((tool) => tool.parameters?.type === 'object') &&
+  catalog.find((tool) => tool.name === 'study_answer').parameters.required.includes('roundId') &&
+  catalog.find((tool) => tool.name === 'study_report_activity').parameters.required.includes('spans'),
+  'discovery includes usable parameter schemas for the adapted answer and activity tools')
+const lookupCourse = await requestTool(groupRoot, groupKit, 'study_register_task', { workspacePath: nestedCourse, template: 'outline' })
+assert(lookupCourse.ok && lookupCourse.data.id === nestedTask.id,
+  'the native registration arguments can find an already enrolled course by its path and legacy template alias')
+const groupArgs = { taskId: nestedTask.id }
+assert((await requestTool(groupRoot, groupKit, 'study_set_target', { ...groupArgs, dailyNew: 3, dailyReview: 0 })).ok &&
+  (await requestTool(groupRoot, groupKit, 'study_set_day_target', { ...groupArgs, newTarget: 2, reviewTarget: 0 })).ok &&
+  (await requestTool(groupRoot, groupKit, 'study_set_summary', { ...groupArgs, summary: { total: 12 } })).ok &&
+  (await requestTool(groupRoot, groupKit, 'study_progress', groupArgs)).ok,
+  'a parent Agent can adjust targets, summarize, and query history for a course')
+const forbiddenScope = await requestTool(groupRoot, groupKit, 'study_set_target', { taskId: delayedWorkspace.taskId, dailyNew: 99, dailyReview: 0 })
+assert(!forbiddenScope.ok && /shared workspace/.test(forbiddenScope.error), 'a parent Agent cannot use a task id outside its group')
+const privateHabitResult = await requestTool(groupRoot, groupKit, 'study_habits', {})
+assert(privateHabitResult.ok && privateHabitResult.data.windowDays === 14 && !Object.hasOwn(privateHabitResult.data, 'sessions'),
+  'the generic interface also applies the separate habit grant')
+assert(groupExternal(['result', privateHabitResult.id]).ok && groupExternal(['result', privateHabitResult.id]).ok,
+  'a result can be recovered more than once after a terminal interruption')
 const groupExternalLease = groupExternal(['course', nestedTask.id, 'acquire']).holder
 const nestedArgs = { workspacePath: groupRoot, taskId: nestedTask.id }
 await rejects(() => courseTool.execute({ ...nestedArgs, operation: 'acquire' }, parentExec), /another agent/,
@@ -2138,6 +2225,40 @@ assert(recoveredGroup.selectedTaskIds[0] === nestedTask.id &&
   recoveredGroup.receipts.filter((receipt) => receipt.id === proposed.id).length === 1 &&
   recoveredGroup.receipts.some((receipt) => receipt.id === proposed.id && receipt.accepted),
   'a lost group snapshot and a replayed request recover the authoritative selection and original receipt once')
+const { randomUUID: makeRequestId } = await import('node:crypto')
+const priorGrant = JSON.parse(await readExternalFile(groupStatePath, 'utf8')).toolGrant
+const mailbox = join(groupRoot, '.dsh-study', 'tool-requests')
+const invalidMailboxEntry = join(mailbox, makeRequestId() + '.request.json')
+await mkdir(invalidMailboxEntry)
+assert((await externalPermissions(parent.id, 'tools', false)).status === 200 && existsSync(invalidMailboxEntry),
+  'an unexpected mailbox directory cannot prevent revocation and is left alone')
+assert(groupExternal(['habits']).windowDays === 14 && !groupExternal(['status']).toolsShared,
+  'revoking DSH tools leaves an independently approved habit summary available')
+await externalPermissions(parent.id, 'tools')
+const oldRequestId = makeRequestId()
+await writeExternalFile(join(groupRoot, '.dsh-study', 'tool-requests', oldRequestId + '.request.json'), JSON.stringify({
+  id: oldRequestId, name: 'study_set_target', args: { taskId: nestedTask.id, dailyNew: 70, dailyReview: 0 },
+  grant: priorGrant, createdAt: new Date().toISOString(),
+}))
+await post('external-study.sync', {})
+assert((await get('study-tasks')).json.data.find((row) => row.id === nestedTask.id).dailyNew === 3,
+  'requests from a revoked authorization do not execute after the tools are re-enabled')
+assert(groupExternal(['result', oldRequestId]).ok === false, 'an unavailable old request does not report pending forever')
+const currentGrant = JSON.parse(await readExternalFile(groupStatePath, 'utf8')).toolGrant
+const orderedSet = async (id, dailyNew, when) => {
+  const file = join(mailbox, id + '.request.json')
+  await writeExternalFile(file, JSON.stringify({
+    id, name: 'study_set_target', args: { taskId: nestedTask.id, dailyNew, dailyReview: 0 },
+    grant: currentGrant, createdAt: when.toISOString(),
+  }))
+  const { utimes } = await import('node:fs/promises')
+  await utimes(file, when, when)
+}
+await orderedSet('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 6, new Date(Date.now() - 1000))
+await orderedSet('ffffffff-ffff-ffff-ffff-ffffffffffff', 5, new Date(Date.now() - 2000))
+await post('external-study.sync', {})
+assert((await get('study-tasks')).json.data.find((row) => row.id === nestedTask.id).dailyNew === 6,
+  'queued updates are processed in submission order even when request filenames sort in the opposite order')
 await post('external-study.detach', { id: parent.id, groupId: parent.id })
 assert(runExternalNode(process.execPath, [groupKit, 'status'], { cwd: groupRoot, encoding: 'utf8' }).status !== 0 &&
   (await get('external-studies')).json.data.some((row) => row.taskId === oldTask.id) &&
@@ -2171,6 +2292,25 @@ await rejects(() => courseTool.execute({ ...standaloneArgs, operation: 'acquire'
   'an unrelated DSH conversation cannot access the standalone course')
 const standaloneLease = (await courseTool.execute({ ...standaloneArgs, operation: 'acquire' }, standaloneExec)).holder
 const standaloneKit = join(sharedRoot, '.dsh-study', 'study.mjs')
+assert((await externalPermissions(shareInPlace.json.data.id, 'tools')).status === 200,
+  'the standalone workspace can be authorized without enabling habit sharing')
+assert(!(await requestTool(sharedRoot, standaloneKit, 'study_habits', {})).ok, 'granting broader tools alone does not expose habits')
+await writeExternalFile(join(sharedRoot, 'lesson.txt'), 'Isolated resource')
+const shelfFromAgent = await requestTool(sharedRoot, standaloneKit, 'study_shelf_add', { kind: 'file', path: 'lesson.txt', title: 'External test resource' })
+assert(shelfFromAgent.ok && (await requestTool(sharedRoot, standaloneKit, 'study_attach_shelves', { shelfIds: [shelfFromAgent.data.id] })).ok,
+  'a single-course external Agent can add local shelf materials and attach them to its course')
+assert((await requestTool(sharedRoot, standaloneKit, 'study_read_file', { relative: 'lesson.txt' })).data.content === 'Isolated resource' &&
+  !(await requestTool(sharedRoot, standaloneKit, 'study_read_file', { relative: '../life-planner/data.db' })).ok,
+  'workspace file tools read approved material and refuse an outside path')
+const sourceShelf = (await post('shelf.add', { kind: 'file', path: join(nestedCourse, 'notes.md'), title: 'Registered handout' })).json.data
+const importedHandout = await requestTool(sharedRoot, standaloneKit, 'study_import_material', { shelfId: sourceShelf.id })
+assert(importedHandout.ok && importedHandout.data.copied &&
+  await readExternalFile(join(sharedRoot, importedHandout.data.relative), 'utf8') === 'Existing course notes',
+  'an external course can import a registered shelf file into its own materials folder')
+const explicitNo = runExternalNode(process.execPath, [standaloneKit, 'call', 'planner_reset', '-'], {
+  cwd: sharedRoot, input: '{}', encoding: 'utf8', windowsHide: true,
+})
+assert(explicitNo.status !== 0 && explicitNo.stderr.includes('study tool name'), 'the external study bridge does not grant planner administration')
 const contender = runExternalNode(process.execPath, [standaloneKit, 'acquire'], { cwd: sharedRoot, encoding: 'utf8', windowsHide: true })
 assert(contender.status !== 0 && contender.stderr.includes('another agent'), 'a shared standalone task serializes DSH and external writes')
 await courseTool.execute({ ...standaloneArgs, operation: 'release', holder: standaloneLease }, standaloneExec)
@@ -2183,9 +2323,29 @@ const readyToDetach = (args, input) => {
   assert(result.status === 0, 'standalone shared tool ' + args[0] + ': ' + result.stderr)
   return JSON.parse(result.stdout)
 }
+await writeExternalFile(join(sharedRoot, 'local-program.mjs'), "console.log(process.cwd() === process.env.LP_WORKSPACE ? 'course-local' : 'wrong-workspace')\n")
+const programLocation = await requestTool(sharedRoot, standaloneKit, 'study_run_program', { code: 'throw new Error("must not run in the host")' })
+assert(programLocation.ok && programLocation.data.local && readyToDetach(['run', 'local-program.mjs']).stdout.trim() === 'course-local',
+  'the program interface launches the file locally under the same course lease, not in the DSH request host')
 const detachItem = readyToDetach(['add', '-'], [{ kind: 'card', prompt: 'One card', answer: 'One answer' }]).ids[0]
-const detachRound = readyToDetach(['next', '1'])
-readyToDetach(['answer', detachRound.roundId, '-'], [{ itemId: detachItem, verdict: 'correct' }])
+const citation = await requestTool(sharedRoot, standaloneKit, 'study_record_sources', {
+  holder: afterHandoff.holder, entries: [{ table: 'cards', itemId: detachItem, shelfId: shelfFromAgent.data.id, pdfPage: 2 }],
+})
+assert(citation.ok && citation.data.count === 1, 'external source registration uses the same course lease')
+const detachRound = (await requestTool(sharedRoot, standaloneKit, 'study_next_questions', {
+  holder: afterHandoff.holder, count: 1, newCount: 1, reviewCount: 0,
+})).data
+assert(detachRound.questions[0].sources[0].pdfPage === 2, 'the bridge returns newly recorded provenance on the shared quiz item')
+assert((await requestTool(sharedRoot, standaloneKit, 'study_answer', {
+  holder: afterHandoff.holder, roundId: detachRound.roundId, itemId: detachItem, correct: true,
+})).data.recorded === 1, 'the external tool accepts the native legacy boolean answer format')
+const atExternal = Date.now() - 1000
+const externalSpans = { spans: [{ from: atExternal - 70000, to: atExternal - 35000 }, { from: atExternal - 35000, to: atExternal }] }
+assert((await requestTool(sharedRoot, standaloneKit, 'study_report_activity', externalSpans)).data.recorded &&
+  !(await requestTool(sharedRoot, standaloneKit, 'study_report_activity', externalSpans)).data.recorded,
+  'reported external activity uses the existing interval deduplication')
+await externalPermissions(shareInPlace.json.data.id, 'habits')
+assert(externalTool(sharedRoot, ['habits']).externalMinutes >= 1, 'the approved summary distinguishes reported external time')
 await post('external-study.detach', { id: shareInPlace.json.data.id })
 assert((await get('study-tasks')).json.data.some((row) => row.id === standalone.id && row.workspacePath === sharedRoot &&
   !row.shared && row.answeredNew === 1), 'disconnecting standalone sharing syncs pending answers and retains the task and directory')

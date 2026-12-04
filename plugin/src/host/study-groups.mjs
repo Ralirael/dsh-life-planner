@@ -24,7 +24,7 @@ function installRules(root) {
   else if (offset < 0 || finish < offset) throw new Error('父工作区的 AGENTS.md 分组标记不完整')
 }
 
-export function createStudyGroups(db, { write, dataDir, studyDay, tasks, external }) {
+export function createStudyGroups(db, { write, dataDir, studyDay, tasks, external, permissions }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS study_groups (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, root TEXT NOT NULL UNIQUE, session_id TEXT UNIQUE
@@ -161,7 +161,7 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
   }
 
   function setManagement(id, taskId, externalManagement) {
-    if (member.get(taskId)?.group_id !== id) throw new Error('该课程不属于此父学习任务')
+    if (member.get(taskId)?.group_id !== id) throw new Error('该课程不属于此任务分组')
     if (typeof externalManagement !== 'boolean') throw new Error('请选择有效的课程管理方式')
     external.setCourseManagement(taskId, externalManagement, () =>
       db.prepare('UPDATE study_group_tasks SET dsh_only=? WHERE task_id=?').run(Number(!externalManagement), taskId))
@@ -175,7 +175,7 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     const group = requireGroup(input.groupId)
     const root = realpathSync(group.root)
     if (relative(root, group.root) || (input.path && relative(root, realpathSync(input.path)))) {
-      throw new ExternalStudyInputError('请使用父学习任务的原工作区。')
+      throw new ExternalStudyInputError('请使用任务分组的原工作区。')
     }
     const configured = readGroupSettings(root)
     if (configured && configured.id !== group.id) throw new ExternalStudyInputError('父目录已用于另一个学习分组。')
@@ -192,6 +192,8 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
       share: group.external_share, revision: group.selection_revision, day: state.day, runtime,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, selectedTaskIds: state.selectedTaskIds,
       completed: state.completed, doneToday: state.doneToday, receipts: JSON.parse(group.share_receipts),
+      habits: group.external_share ? permissions.data(group.id, group.root, now) : undefined,
+      toolGrant: group.external_share ? permissions.toolGrant(group.id, group.root) : undefined,
       tasks: state.tasks.map((task) => ({
         id: task.id, workspaceId: task.externalWorkspaceId, title: task.title, folder: basename(task.workspacePath),
         missing: task.missing || !task.externalWorkspaceId || Boolean(relative(group.root, dirname(task.workspacePath))), scheduled: task.scheduled,
@@ -224,7 +226,9 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     write(() => {
       db.prepare("UPDATE study_groups SET external_share=NULL, share_receipts='[]' WHERE id=?").run(id)
       const old = activeConfig(group)
-      if (old) writeLocalFile(join(group.root, ...groupFile), JSON.stringify({ ...old, active: false, share: null }, null, 2) + '\n')
+      permissions.forget(id, old ? group.root : undefined)
+      if (old) writeLocalFile(join(group.root, ...groupFile),
+        JSON.stringify({ ...old, active: false, share: null, habits: undefined, toolGrant: undefined }, null, 2) + '\n')
     })
     shareErrors.delete(id)
     return { id }
@@ -297,7 +301,15 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     })
   }
 
-  return { list, status, create, attach, select, sessionGroup, member, setManagement, sharePlan, share, unshare, sync, externalList,
+  function refreshSharedKit(id) {
+    const group = requireGroup(id)
+    const old = activeConfig(group)
+    if (!old) throw new ExternalStudyInputError('找不到已共享的父学习工作区。')
+    for (const { task_id } of members.all(id)) external.refreshTaskKit(task_id)
+    installGroupKit(group.root, [], JSON.stringify(old, null, 2) + '\n')
+  }
+
+  return { list, status, create, attach, select, sessionGroup, member, setManagement, sharePlan, share, unshare, sync, externalList, refreshSharedKit,
     ownsRoot: (root) => Boolean(byRoot.get(root)), allowIndependentCourse: (id) =>
       db.prepare('UPDATE study_group_tasks SET dsh_only=0 WHERE task_id=?').run(id) }
 }

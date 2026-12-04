@@ -1,10 +1,23 @@
-import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 export const WORKSPACE_VERSION = 1
 export const KIT = '.dsh-study'
 export const WORKSPACE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
+export const TOOL_REQUESTS = 'tool-requests'
+export const TOOL_FILE = /^([a-f0-9-]{36})\.(request|processing|response|receipt)\.json$/
+export const STUDY_TOOL_RESULT_AGE_MS = 5 * 60_000
+
+export function clearStudyRequests(root) {
+  const queue = entry(root, [KIT, TOOL_REQUESTS], 'directory')
+  if (!queue) return
+  for (const item of readdirSync(queue, { withFileTypes: true })) {
+    if (!item.isFile() || !TOOL_FILE.test(item.name)) continue
+    try { unlinkSync(join(queue, item.name)) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+}
 
 // The selected folder is the boundary. Managed filenames cannot redirect
 // plugin or agent reads/writes through symlinks or junctions.
@@ -76,6 +89,12 @@ export function studyDayInZone(date, zone) {
   }).formatToParts(date)
   const value = Object.fromEntries(parts.map(({ type, value }) => [type, Number(value)]))
   return new Date(Date.UTC(value.year, value.month - 1, value.day - Number(value.hour < 4))).toISOString().slice(0, 10)
+}
+
+export function requireHabitSummary(settings, today) {
+  if (!settings.habits) throw new Error('Habit summary is not shared with this workspace. Enable it for this workspace in DSH.')
+  if (settings.habits.day !== today) throw new Error('Open DSH and sync this workspace to refresh the habit summary.')
+  return settings.habits
 }
 
 export function sourceDetails(entries) {

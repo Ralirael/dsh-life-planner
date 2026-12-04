@@ -1,9 +1,12 @@
-## 外部 Agent 在 DSH 父学习工作区的用法
+## 外部 Agent 在 DSH 任务分组工作区的用法
 
 这个父目录沿用 DSH 的学习分组、课程目录和进度。使用支持 SQLite 的 Node（22.16+ 或 23.8+）。如果终端没有合适的 Node，读 `.dsh-study/group.json` 中的 `runtime.path`。若 `runtime.runAsNode` 为真，只为当次调用设置 `ELECTRON_RUN_AS_NODE=1`。
 
-- 从父目录运行 `node .dsh-study/group.mjs status`，核对当天已选课程、各科进度、目录和学习日。默认仍由父任务管理的课程也用以下父目录命令。先读适用的课程指令和 `learning/index.md`；需要备题、分读材料时，可以为不同课程分派子 Agent，并指定各自的草稿。
+- 从分组目录运行 `node .dsh-study/group.mjs status`，核对当天已选课程、各科进度、目录和学习日。默认归分组管理的课程也用以下命令。先读适用的课程指令和 `learning/index.md`；需要备题、分读材料时，可以为不同课程分派子 Agent，并指定各自的草稿。
 - 在用户确认今天的安排后，用 `node .dsh-study/group.mjs today -` 提交课程 ID 的 JSON 数组。回执 `queued` 表示等待 DSH 同步，之后用 `status` 核对 `selectedTaskIds` 和请求回执。若今天已被其他操作更新，过期安排会被拒绝，按最新状态重新确认。学习日每天 04:00 刷新。
 - 对某门课运行 `node .dsh-study/group.mjs course <课程ID> acquire`。只在本轮命令的 `LP_STUDY_HOLDER` 环境变量里使用返回的 holder。仍从父目录用 `course <课程ID> next 5` 取题、用 `course <课程ID> answer <roundId> -` 提交 JSON 答案。用同样的前缀执行 `status`、`pick -`、`add -`、`end-round <roundId>`、`finish` 和 `release`。未答题可留给接手的 Agent。
 - 分开持有不同课程的占用。同一门课有其他 Agent 持有时，先读材料或处理另一门课程。向用户逐题完整复述真实作答的题干，给出答案、误解分析、记忆提示和来源；讲解、跳题和阅读不计作答。用 `course <课程ID> release` 交接。
-- 作答和熟练度由每门课自己的工具一次记录，DSH 会同步到原课程。父任务以当天选中的各课程实际达标为完成条件。
+- 作答和熟练度由每门课自己的工具一次记录，DSH 会同步到原课程。当天选中的课程都达标后，分组显示完成。
+- 用户为父工作区授权学习工具后，从父目录运行 `node .dsh-study/group.mjs tools` 查看清单，使用 `call <工具名> -` 提交 JSON。课程操作传 `taskId`。收到 `pending` 时用 `result <请求ID>` 查询。由 DSH 处理目标修改、课程摘要、资料导入、周时间表和其他全局学习操作。
+- 用户也可单独授权习惯摘要。用 `node .dsh-study/group.mjs habits` 查看，外部客户端持有实际测量的时间区间时才使用 `study_report_activity`。
+- 授权后可用 `node .dsh-study/group.mjs course <课程ID> run <课程目录内的脚本.mjs>` 在本地运行资料处理程序，先获取该课程的占用。
