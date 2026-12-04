@@ -239,9 +239,11 @@ try {
   delete globalThis.document
 }
 
-const shareState = [[{ id: 'parent', groupId: 'parent', path: '/study/parent', title: 'Parent', toolsShared: true }],
+const shareState = [[{ id: 'parent', groupId: 'parent', path: '/study/parent', title: 'Parent', toolsShared: true },
+  { id: 'course-workspace', parentGroupId: 'parent', taskId: 'course', path: '/study/parent/course', title: 'Course' },
+  { id: 'standalone', path: '/study/standalone', title: 'Standalone' }],
   [{ id: 'course', title: 'Course', parentGroupId: 'parent', externalWorkspaceId: 'already-linked', workspacePath: '/study/parent/course' }],
-  [{ id: 'parent', title: 'Parent', root: '/study/parent' }],
+  [{ id: 'parent', title: 'Parent', root: '/study/parent', shared: true }],
 ]
 let shareHook = 0
 try {
@@ -261,6 +263,14 @@ try {
   const controls = render().filter((node) => node.type === 'button').flatMap((node) => node.children)
   assert(controls.includes('studyExternalToolsRevoke') && controls.includes('studyExternalHabitsShare'),
     'the external workspace UI allows revoking tools and granting habits independently')
+  const child = render().find((node) => node.props.key === 'course-workspace')
+  const childLabels = descendants(child).flatMap((node) => node.children).filter((value) => typeof value === 'string')
+  assert(childLabels.some((label) => label.includes('studyGroupSharedCourse · Parent') &&
+    label.includes('studyGroupIndependentCourse') && label.includes('studyGroupCourseNoSync')) &&
+    childLabels.includes('studyGroupReturnToParent') && !childLabels.some((label) => label.includes('studyExternalAgentPending')),
+    'a child can be shared through its group with a separate entry and no synced records')
+  assert(render().some((node) => node.children.includes('studyExternalAgentPending · studyExternalWaiting')),
+    'standalone imports still show when they are waiting for an agent')
   // Open the sharing dialog with the same initial values as the button.
   shareState[3] = { path: '', taskId: '', groupId: '', share: true }
   const picker = render().find((node) => node.props.label === 'studyExternalTask')
@@ -274,6 +284,15 @@ try {
   picker.props.onChange('course')
   assert(shareState[3].taskId === 'course' && !shareState[3].groupId && shareState[3].path === '/study/parent/course',
   'switching to a course selects the original course folder and clears the parent target')
+  const directShareButton = () => render().find((node) => node.type === 'button' && node.props.className === 'lp-btn' &&
+    node.children.includes('studyExternalShare'))
+  assert(directShareButton().props.disabled, 'sharing a child requires choosing its direct entry explicitly')
+  const consent = render().find((node) => node.type === 'input' && node.props.type === 'checkbox')
+  consent.props.onChange({ target: { checked: true } })
+  assert(!directShareButton().props.disabled, 'a child can still be shared directly after confirmation')
+  picker.props.onChange('parent')
+  picker.props.onChange('course')
+  assert(directShareButton().props.disabled, 'changing the target clears the direct sharing choice')
 } finally {
   ReactStub.useState = normalState
 }
@@ -281,6 +300,7 @@ try {
 const createStudyState = []
 let createStudyHook = 0
 let createdStudyPayload
+let createdStudyRoute
 let legacyStudyHost = true
 try {
   ReactStub.useState = (initial) => {
@@ -292,9 +312,10 @@ try {
   }
   globalThis.document = { baseURI: 'http://preview.invalid/' }
   globalThis.fetch = async (url, init) => {
-    if (url.pathname.endsWith('/studytask.create')) {
+    if (url.pathname.endsWith('/studytask.create') || url.pathname.endsWith('/study-group.course.create')) {
+      createdStudyRoute = url.pathname.split('/').at(-1)
       createdStudyPayload = JSON.parse(init.body)
-      if (legacyStudyHost) return Response.json({ ok: false, error: 'unknown method: studytask.create' }, { status: 404 })
+      if (legacyStudyHost) return Response.json({ ok: false, error: `unknown method: ${createdStudyRoute}` }, { status: 404 })
       return Response.json({ ok: true, data: { id: 'created-in-panel' } })
     }
     return Response.json({ ok: true, data: [] })
@@ -326,6 +347,22 @@ try {
   assert(createdStudyPayload.title === 'Independent study' && createdStudyPayload.workspacePath === '' &&
     createdStudyPayload.grading === 'strict' && createdStudyPayload.dailyNew === 5 && createdStudyPayload.dailyReview === 10,
   'the creation form submits the workspace choice and settings in one request')
+  let groupReloaded = false
+  const group = { id: 'parent', title: 'Course group', tasks: [] }
+  const groupPlan = renderStudy().find((node) => typeof node.props.renderPlan === 'function')
+  const groupTree = descendants(groupPlan.props.renderPlan([group], { reload() { groupReloaded = true } }))
+  groupTree.find((node) => node.type === 'button' && node.children.includes('studyGroupNewCourse')).props.onClick()
+  const groupForm = renderStudy()
+  assert(groupForm.some((node) => node.props.placeholder === 'studyGroupNewFolderHint'), 'group course creation opens from the group tree')
+  groupForm.find((node) => node.type === 'input' && node.props.autoFocus).props.onChange({ target: { value: 'Group course' } })
+  legacyStudyHost = true
+  await submit()
+  assert(createdStudyRoute === 'study-group.course.create' && renderStudy().some((node) => node.children.includes('studyCreateNeedsRestart')),
+    'an outdated host cannot turn a group creation request into an independent task')
+  legacyStudyHost = false
+  await submit()
+  assert(createdStudyPayload.groupId === group.id && createdStudyPayload.workspacePath === '' && groupReloaded,
+    'group creation sends its parent id and reloads the group after success')
 } finally {
   ReactStub.useState = normalState
   globalThis.fetch = savedFetch
@@ -355,6 +392,9 @@ assert(nowLane.length === 3 && nowLane[0].task === standalone && nowLane[1].grou
 const rescheduled = studyLaneNodes([firstCourse, secondCourse], [mixedGroup, emptyGroup])
 assert(rescheduled.length === 1 && rescheduled[0].children.length === 2 &&
   !studyLaneNodes([], [mixedGroup]).length, 'after rescheduling the group moves lanes without orphaned or duplicate rows')
+const finishedGroup = { id: 'finished', tasks: [{ id: 'completed', state: 'done' }] }
+assert(studyLaneNodes([], [finishedGroup], true)[0].group === finishedGroup && !studyLaneNodes([], [finishedGroup]).length,
+  'the active lane keeps group controls available after all its courses are completed')
 assert(studyLocalDayKey(new Date(2026, 10, 27, 3, 59)) === '2026-11-26' &&
   studyLocalDayKey(new Date(2026, 10, 27, 4)) === '2026-11-27', 'today study switches dates at local 04:00')
 const offeredSkins = listSkinOptions((key) => key)
@@ -419,6 +459,16 @@ try {
   }))
   assert(sharedProgress.some((node) => node.children.includes('studyExternalShared')),
     'today labels a shared course consistently with study planning and external workspaces')
+  const groupOverview = overview.find((node) => node.props.overview === true && typeof node.type === 'function')
+  const selectedCourse = { ...tasks[0], id: 'selected-course', title: 'Selected course', externalWorkspaceId: 'group-linked', dshOnly: true }
+  const unselectedCourse = { ...selectedCourse, id: 'other-course', title: 'Unselected course' }
+  const todaysGroup = { id: 'study-group', title: 'Today’s group', shared: true, tasks: [selectedCourse, unselectedCourse],
+    selectedTaskIds: [selectedCourse.id], completed: 0 }
+  stateIndex = 0
+  ReactStub.useState = (initial) => originalUseState(stateIndex++ === 0 ? [todaysGroup] : initial)
+  const groupProgress = descendants(groupOverview.type(groupOverview.props))
+  assert(groupProgress.some((node) => node.children.includes(selectedCourse.title)) &&
+    !groupProgress.some((node) => node.children.includes(unselectedCourse.title)), 'today’s group overview lists only selected courses')
 } finally {
   ReactStub.useState = originalUseState
 }

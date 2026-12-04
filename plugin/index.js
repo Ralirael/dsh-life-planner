@@ -24,7 +24,7 @@ import { createExternalStudyPermissions } from './src/host/external-study-permis
 import { createExternalStudyRequests } from './src/host/external-study-requests.mjs'
 import { createExternalStudyTools, safeStudyPath } from './src/host/external-study-tools.mjs'
 import { createStudyGroups } from './src/host/study-groups.mjs'
-import { WORKSPACE_ID, trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
+import { WORKSPACE_ID, sourceDetails, trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
 import { macNotificationScript, sendWindowsToast } from './src/host/system-notifications.js'
 import { createReminderQueue } from './src/host/reminder-queue.js'
 import { APPEARANCE_KEYS, BACKUP_REQUEST_LIMIT, PlannerBackupError, exportBackup, prepareBackup, validateImportedTaskGraph } from './src/host/planner-backup.js'
@@ -1219,6 +1219,7 @@ function createStore({ backupOnOpen = true } = {}) {
 
   function requireConversationStudyTask(id) {
     const row = requireStudyTaskRow(id)
+    if (studyGroups.member.get(id)) throw new Error('该任务由学习分组管理，请从分组工作区继续学习')
     if (externalStudy.forTask(id)?.shared) throw new Error('该任务由 DSH 与外部 Agent 共用，请使用 study_group_course 获取占用后继续学习')
     if (externalStudy.isManaged(id)) throw new Error('该任务由外部工作区管理，请在对应文件夹中继续学习')
     return row
@@ -1268,7 +1269,15 @@ function createStore({ backupOnOpen = true } = {}) {
     db.prepare('UPDATE study_tasks SET scheduled=?, scheduled_at=?, updated_at=? WHERE id=?')
       .run(Number(future), scheduledAt, now.toISOString(), row.id)
     syncStudyMirror({ ...row, scheduled: future, scheduled_at: scheduledAt }, now)
-    if (future && row.item_id) reminders.forget(row.item_id)
+    if (future) {
+      studyGroups.deferCourse(row.id, now)
+      if (row.item_id) reminders.forget(row.item_id)
+    }
+  }
+
+  function refreshStudyTaskShare(id) {
+    externalStudy.syncTask(id)
+    if (studyGroups.member.get(id)) studyGroups.sync()
   }
 
   function visibleItems(now = new Date()) {
@@ -2026,7 +2035,7 @@ function createStore({ backupOnOpen = true } = {}) {
         others.forEach((entry, position) => update.run(position, entry.id))
         return { item: view(getItem(id)), column }
       })
-      if (rescheduledTask) externalStudy.syncTask(rescheduledTask)
+      if (rescheduledTask) refreshStudyTaskShare(rescheduledTask)
       return result
     },
     readSettings,
@@ -2194,11 +2203,17 @@ function createStore({ backupOnOpen = true } = {}) {
       const tags = patch.tags !== undefined ? normalizeTags(patch.tags) : safeJson(row.tags, [])
       const note = patch.note !== undefined ? String(patch.note || '') : row.note
       const manual = patch.manual !== undefined ? (patch.manual ? 1 : 0) : 1
+      const moved = path !== row.path
+      const listing = moved && row.kind === 'dir' ? this.scanDirectory(path) : null
       write(() =>
         db
-          .prepare('UPDATE shelf_items SET title=?, path=?, tags=?, note=?, manual=? WHERE id=?')
-          .run(title, path, JSON.stringify(tags), note, manual, id),
+          .prepare('UPDATE shelf_items SET title=?, path=?, tags=?, note=?, manual=?, listing=?, listing_truncated=? WHERE id=?')
+          .run(title, path, JSON.stringify(tags), note, manual,
+            listing ? JSON.stringify(listing.files) : row.listing, listing ? Number(listing.truncated) : row.listing_truncated, id),
       )
+      if (moved || title !== row.title) {
+        for (const task of db.prepare('SELECT task_id FROM study_task_materials WHERE shelf_id=?').all(id)) externalStudy.syncTask(task.task_id)
+      }
       return { id, title, path, tags, note, manual: Boolean(manual) }
     },
 
@@ -2230,11 +2245,13 @@ function createStore({ backupOnOpen = true } = {}) {
     },
 
     shelfDelete(id) {
+      const tasks = db.prepare('SELECT task_id FROM study_task_materials WHERE shelf_id=?').all(id)
       write(() => {
         db.prepare('DELETE FROM shelf_items WHERE id=?').run(id)
         db.prepare('DELETE FROM study_materials WHERE shelf_id=?').run(id)
         db.prepare('DELETE FROM study_task_materials WHERE shelf_id=?').run(id)
       })
+      for (const task of tasks) externalStudy.syncTask(task.task_id)
       return { id, deleted: true }
     },
 
@@ -2276,6 +2293,12 @@ function createStore({ backupOnOpen = true } = {}) {
     addMistake(input, provenance, createdAt) {
       const question = String(input.question || '').trim()
       if (!question) throw new Error('question is required')
+      const recorded = provenance ?? input.sources ?? (input.taskId && input.itemId ? this.studyItemSources(input.taskId, input.itemId) : [])
+      const sources = sourceDetails(recorded).map((citation) => {
+        const shelf = citation.shelfId ? this.shelfGet(citation.shelfId) : null
+        return shelf ? { ...citation, title: citation.title || shelf.title,
+          path: citation.path || (shelf.kind === 'url' ? '' : shelf.path), url: citation.url || (shelf.kind === 'url' ? shelf.path : '') } : citation
+      })
       const mistake = {
         id: newId('mistake'),
         subjectId: input.subjectId || null,
@@ -2284,7 +2307,7 @@ function createStore({ backupOnOpen = true } = {}) {
         answer: String(input.answer || ''),
         reason: String(input.reason || ''),
         source: String(input.source || ''),
-        sources: provenance ?? (input.taskId && input.itemId ? this.studyItemSources(input.taskId, input.itemId) : []),
+        sources,
         memoryTip: String(input.memoryTip || '').slice(0, 4000),
         tags: normalizeTags(input.tags),
         reviewAt: input.reviewAt || null,
@@ -2409,13 +2432,13 @@ function createStore({ backupOnOpen = true } = {}) {
             itemId: row.item_id || null,
             sessionId: row.session_id || null,
             externalWorkspaceId: workspace?.id || null,
-            shared: Boolean(workspace?.shared),
+            shared: !membership && Boolean(workspace?.shared),
             parentGroupId: membership?.group_id || null,
             dshOnly: Boolean(membership?.dsh_only),
             lastDoneDay: row.last_done_day || null,
             doneToday: state === 'done',
             overdueDays: this.studyTaskOverdue(row, day),
-            missing: !existsSync(row.workspace_path),
+            missing: workspace ? externalStudy.isMissing(row.workspace_path, workspace.id) : !existsSync(row.workspace_path),
             materials: db
               .prepare(
                 'SELECT s.id AS id, s.title AS title, s.path AS path FROM study_task_materials m JOIN shelf_items s ON s.id = m.shelf_id WHERE m.task_id = ?',
@@ -2529,9 +2552,10 @@ function createStore({ backupOnOpen = true } = {}) {
 
     deleteStudyTask(id) {
       const row = requireStudyTaskRow(id)
+      externalStudy.assertTaskIdle(id)
       const workspace = externalStudy.forTask(id)
-      if (workspace) externalStudy.detach(workspace.id)
-      write(() => {
+      const groupId = studyGroups.member.get(id)?.group_id
+      const remove = () => {
         db.prepare('DELETE FROM study_tasks WHERE id=?').run(id)
         db.prepare('DELETE FROM study_task_materials WHERE task_id=?').run(id)
         db.prepare('DELETE FROM study_day_progress WHERE task_id=?').run(id)
@@ -2539,7 +2563,11 @@ function createStore({ backupOnOpen = true } = {}) {
         db.prepare('UPDATE mistakes SET task_id=NULL WHERE task_id=?').run(id)
         // The tree node is a reference: removing the task removes its mirror.
         if (row.item_id && getItem(row.item_id)) this.deleteItem(row.item_id)
-      })
+        if (groupId) db.prepare('UPDATE study_groups SET selection_revision=selection_revision+1 WHERE id=?').run(groupId)
+      }
+      if (workspace) externalStudy.detach(workspace.id, remove)
+      else write(remove)
+      if (groupId) studyGroups.sync()
       return { id, deleted: true }
     },
 
@@ -3148,7 +3176,7 @@ function createStore({ backupOnOpen = true } = {}) {
       })
     },
 
-    createStudyTask(input) {
+    createStudyTask(input, groupId = null) {
       const title = String(input.title || '').trim()
       if (!title) throw new ExternalStudyInputError('请填写学习任务名称')
       const dailyNew = input.dailyNew ?? 5
@@ -3166,6 +3194,7 @@ function createStore({ backupOnOpen = true } = {}) {
         throw new Error('所选书架资料不存在')
       }
       const chosen = String(input.workspacePath || '').trim()
+      const groupRoot = groupId ? studyGroups.courseRoot(groupId) : null
       let workspacePath = chosen
       let created = false
       if (chosen) {
@@ -3174,8 +3203,8 @@ function createStore({ backupOnOpen = true } = {}) {
       } else {
         const requestId = input.requestId ?? randomUUID()
         if (typeof requestId !== 'string' || !WORKSPACE_ID.test(requestId)) throw new Error('新建请求无效')
-        mkdirSync(STUDY_WORKSPACES_DIR, { recursive: true, mode: 0o700 })
-        workspacePath = join(realpathSync(STUDY_WORKSPACES_DIR), 'task-' + requestId)
+        if (!groupRoot) mkdirSync(STUDY_WORKSPACES_DIR, { recursive: true, mode: 0o700 })
+        workspacePath = join(groupRoot || realpathSync(STUDY_WORKSPACES_DIR), 'task-' + requestId)
         if (!existsSync(workspacePath)) {
           mkdirSync(workspacePath, { mode: 0o700 })
           created = true
@@ -3183,16 +3212,20 @@ function createStore({ backupOnOpen = true } = {}) {
           throw new ExternalStudyInputError('自动工作区已被占用，请重新打开新建窗口')
         }
       }
+      let result
       try {
-        return write(() => {
+        result = write(() => {
           const existing = studyTaskAtWorkspace(workspacePath)
-          if (existing && !chosen && input.requestId) return this.listStudyTasks().find((task) => task.id === existing.id)
+          if (existing && !chosen && input.requestId && (studyGroups.member.get(existing.id)?.group_id || null) === groupId) {
+            return this.listStudyTasks().find((task) => task.id === existing.id)
+          }
           if (existing) throw new ExternalStudyInputError('这个目录已有关联的学习任务。请选择新的目录，或留空来创建独立工作区')
           if (studyGroups.ownsRoot(workspacePath)) throw new ExternalStudyInputError('此目录已用于任务分组，请选择其他工作区')
           const task = this.registerStudyTask({ title, workspacePath, template, grading: input.grading, dailyNew, dailyReview })
           if (subjectId) this.linkStudySubject(subjectId, task.id, true)
           if (shelfIds.length) this.setStudyTaskMaterials(task.id, shelfIds)
           if (input.future === true) this.scheduleStudyTask(task.id, true, input.startAt)
+          if (groupId) studyGroups.enrollNewCourse(groupId, task.id)
           return this.listStudyTasks().find((row) => row.id === task.id)
         })
       } catch (error) {
@@ -3201,6 +3234,8 @@ function createStore({ backupOnOpen = true } = {}) {
         }
         throw error
       }
+      if (groupId) studyGroups.sync()
+      return result
     },
 
     bindStudySession(sessionId, workspacePath) {
@@ -3375,7 +3410,8 @@ function createStore({ backupOnOpen = true } = {}) {
         hours[row.hour] += row.seconds
       }
       const rows = Array.from(byDay.values(), (row) => ({ ...row, minutes: Math.round(row.seconds / 60) }))
-      const titles = new Map(db.prepare('SELECT session_id,title FROM study_tasks WHERE session_id IS NOT NULL').all()
+      const titles = new Map(db.prepare(`SELECT session_id,title FROM study_tasks WHERE session_id IS NOT NULL
+        UNION ALL SELECT session_id,title FROM study_groups WHERE session_id IS NOT NULL`).all()
         .map((row) => [row.session_id, row.title]))
       if (externalSeconds) {
         for (const task of db.prepare('SELECT id,title FROM study_tasks').all()) {
@@ -3399,6 +3435,7 @@ function createStore({ backupOnOpen = true } = {}) {
       const studyCompletion = new Set(completions.filter((row) => row.kind === 'study').map((row) => row.item_id + ':' + row.day))
       const recentProgress = db.prepare('SELECT * FROM study_day_progress WHERE day BETWEEN ? AND ?').all(first, last)
       const studyGoals = new Set(studyCompletion)
+      for (const row of studyGroups.plannedCourses(first, last)) studyGoals.add(row.task_id + ':' + row.day)
       const taskRows = new Map(db.prepare('SELECT * FROM study_tasks').all().map((row) => [row.id, row]))
       for (const row of recentProgress) {
         const task = taskRows.get(row.task_id)
@@ -3471,17 +3508,13 @@ function createStore({ backupOnOpen = true } = {}) {
     resetData(scope = 'all') {
       const tables = ['plan', 'notifications', 'trash', 'study_plan', 'study_materials']
       if (scope === 'all') {
-        for (const folder of this.externalWorkspaces()) {
-          if (folder.habitsShared) studyPermissions.set(folder, 'habits', false)
-          if (folder.toolsShared) studyPermissions.set(folder, 'tools', false)
-        }
         tables.push('external_study_permissions')
         tables.push('study_groups')
         tables.push('items', 'subjects', 'topics', 'mistakes', 'shelf_items', 'study_task_materials', 'study_tasks')
         tables.push('study_day_progress', 'study_day_targets')
       }
       let removedItems = 0
-      write(() => {
+      const clear = () => write(() => {
         for (const table of tables) {
           const result = db.prepare(`DELETE FROM ${table}`).run()
           if (table === 'items') removedItems = result.changes
@@ -3495,6 +3528,8 @@ function createStore({ backupOnOpen = true } = {}) {
           }
         }
       })
+      if (scope === 'all') externalStudy.resetAuthorizations(studyGroups.externalList(), clear)
+      else clear()
       return { scope, cleared: tables, removedItems }
     },
 
@@ -3544,8 +3579,11 @@ function createStore({ backupOnOpen = true } = {}) {
       const habits = this.studyHabitSummary(14, now)
       const allStudyTasks = this.listStudyTasks(now)
       const externalOnly = (task) => task.externalWorkspaceId && !task.shared && !task.parentGroupId
-      const tasks = allStudyTasks.filter((task) => !externalOnly(task) && !task.scheduled && !task.doneToday)
-      const externalTasks = allStudyTasks.filter((task) => externalOnly(task) && !task.scheduled)
+      const chosen = new Set(studyGroups.plannedCourses(day).map((row) => row.task_id))
+      const available = allStudyTasks.filter((task) => !task.scheduled && !task.missing && (!task.parentGroupId || chosen.has(task.id)))
+      const tasks = available.filter((task) => !externalOnly(task) && !task.doneToday)
+        .sort((a, b) => Number(chosen.has(b.id)) - Number(chosen.has(a.id)))
+      const externalTasks = available.filter(externalOnly)
       const pendingExternal = externalTasks.filter((task) => !task.doneToday)
       const mirrors = new Set(db.prepare('SELECT item_id FROM study_tasks WHERE item_id IS NOT NULL').all().map((row) => row.item_id))
       const pending = allItems().filter((item) => !item.archivedAt && !item.deletedAt && !isDone(item) && !mirrors.has(item.id))
@@ -4139,6 +4177,7 @@ function createStore({ backupOnOpen = true } = {}) {
     externalStudy.sync(now)
     studyGroups.sync(now)
   }
+  store.refreshStudyTaskShare = refreshStudyTaskShare
   store.externalWorkspaces = () => [...externalStudy.list(), ...studyGroups.externalList()]
     .map((folder) => ({ ...folder,
       habitsShared: studyPermissions.enabled(folder.id, folder.path), toolsShared: Boolean(studyPermissions.toolGrant(folder.id, folder.path)) }))
@@ -5085,6 +5124,10 @@ function buildTools(store) {
             reason: { ...strings, description: 'Why it went wrong.' },
             memoryTip: { ...strings, description: 'Concise correction, contrast, and a retrieval prompt for later review.' },
             source: { ...strings, description: 'Where it came from, e.g. a workbook and page.' },
+            sources: { type: 'array', maxItems: 12, items: objectSchema({
+              shelfId: strings, title: strings, path: strings, url: strings, file: strings,
+              pdfPage: { type: 'number' }, bookPage: strings, section: strings,
+            }) },
             subjectId: strings,
             tags: { type: 'array', items: { type: 'string' } },
             taskId: { ...strings, description: 'Study task id that owns the workspace database.' },
@@ -5649,6 +5692,10 @@ export function apply(ctx, config = {}) {
               case 'study-group.attach':
                 writeJson(res, 200, { ok: true, data: await store.studyGroups.attach(body.id, body.taskId, { externalManagement: body.externalManagement === true }) })
                 return
+              case 'study-group.course.create':
+                if (typeof body.groupId !== 'string' || !body.groupId) throw new ExternalStudyInputError('请选择任务分组')
+                writeJson(res, 200, { ok: true, data: store.createStudyTask(body, body.groupId) })
+                return
               case 'study-group.restrict':
                 writeJson(res, 200, { ok: true, data: store.studyGroups.setManagement(body.id, body.taskId, false) })
                 return
@@ -5771,7 +5818,7 @@ export function apply(ctx, config = {}) {
               }
               case 'studytask.schedule': {
                 const data = store.scheduleStudyTask(body.id, body.future === true, body.startAt)
-                store.externalStudy.syncTask(body.id)
+                store.refreshStudyTaskShare(body.id)
                 writeJson(res, 200, { ok: true, data })
                 return
               }
@@ -5806,7 +5853,7 @@ export function apply(ctx, config = {}) {
               }
               case 'studytask.update': {
                 const data = store.updateStudyTask(body.id, body.patch || body)
-                store.externalStudy.syncTask(body.id)
+                store.refreshStudyTaskShare(body.id)
                 writeJson(res, 200, { ok: true, data })
                 return
               }
@@ -6031,7 +6078,7 @@ export function apply(ctx, config = {}) {
               writeJson(res, error.status, { ok: false, error: error.message })
               return
             }
-            if (method.startsWith('external-study.') || method.startsWith('study-group.') || method === 'studytask.create') {
+            if (method.startsWith('external-study.') || method.startsWith('study-group.') || ['studytask.create', 'studytask.delete'].includes(method)) {
               const detail = error instanceof ExternalStudyInputError ? error.message
                 : ['ENOENT', 'ENOTDIR'].includes(error?.code) ? '无法找到所选文件夹或其中的学习文件。'
                   : ['EPERM', 'EACCES'].includes(error?.code) ? '无法写入所选文件夹，请检查目录权限。' : null

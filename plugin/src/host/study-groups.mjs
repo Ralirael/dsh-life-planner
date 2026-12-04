@@ -109,16 +109,29 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     return status(id)
   }
 
+  function addMember(id, taskId, externalManagement) {
+    const { position } = db.prepare('SELECT COALESCE(MAX(position) + 1, 0) AS position FROM study_group_tasks WHERE group_id=?').get(id)
+    db.prepare('INSERT INTO study_group_tasks(task_id,group_id,position,dsh_only) VALUES (?,?,?,?)')
+      .run(taskId, id, position, Number(!externalManagement))
+  }
+
+  function courseRoot(id) {
+    const group = requireGroup(id)
+    const root = realpathSync(group.root)
+    if (relative(root, group.root)) throw new ExternalStudyInputError('请恢复任务分组的原工作区。')
+    return root
+  }
+
+  function enrollNewCourse(id, taskId) {
+    external.enrollNewCourse(taskId, courseRoot(id), () => addMember(id, taskId, false))
+  }
+
   async function attach(id, taskId, { externalManagement = false } = {}) {
     const group = requireGroup(id)
     const other = member.get(taskId)
     if (other?.group_id === id) return status(id)
     if (other) throw new Error('课程已属于另一个学习分组')
-    await external.migrateIntoGroup(taskId, group, externalManagement, () => {
-      const position = members.all(id).length
-      db.prepare('INSERT INTO study_group_tasks(task_id,group_id,position,dsh_only) VALUES (?,?,?,?)')
-        .run(taskId, id, position, Number(!externalManagement))
-    })
+    await external.migrateIntoGroup(taskId, group, externalManagement, () => addMember(id, taskId, externalManagement))
     if (group.external_share) sync()
     return status(id)
   }
@@ -142,6 +155,18 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
       db.prepare('UPDATE study_groups SET selection_revision=selection_revision+1 WHERE id=?').run(id)
     })
     return status(id, now)
+  }
+
+  function deferCourse(taskId, now) {
+    const groupId = member.get(taskId)?.group_id
+    if (!groupId) return
+    const removed = db.prepare('DELETE FROM study_group_days WHERE group_id=? AND day=? AND task_id=?')
+      .run(groupId, studyDay(now), taskId)
+    if (removed.changes) db.prepare('UPDATE study_groups SET selection_revision=selection_revision+1 WHERE id=?').run(groupId)
+  }
+
+  function plannedCourses(first, last = first) {
+    return db.prepare('SELECT task_id,day FROM study_group_days WHERE day BETWEEN ? AND ?').all(first, last)
   }
 
   function sessionGroup(sessionId, workspacePath) {
@@ -178,7 +203,10 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
       throw new ExternalStudyInputError('请使用任务分组的原工作区。')
     }
     const configured = readGroupSettings(root)
-    if (configured && configured.id !== group.id) throw new ExternalStudyInputError('父目录已用于另一个学习分组。')
+    if (configured && configured.id !== group.id && (configured.active !== false || read.get(configured.id) ||
+        typeof configured.root !== 'string' || relative(root, configured.root))) {
+      throw new ExternalStudyInputError('父目录已用于另一个学习分组。')
+    }
     if (!configured && entry(root, [KIT], 'directory')) throw new ExternalStudyInputError('父目录中的 .dsh-study 已被其他用途占用。')
     return { root, groupId: group.id, taskTitle: group.title, shared: Boolean(group.external_share),
       ...readExternalRules(root, sharedRules) }
@@ -309,7 +337,8 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     installGroupKit(group.root, [], JSON.stringify(old, null, 2) + '\n')
   }
 
-  return { list, status, create, attach, select, sessionGroup, member, setManagement, sharePlan, share, unshare, sync, externalList, refreshSharedKit,
+  return { list, status, create, attach, courseRoot, enrollNewCourse, select, deferCourse, plannedCourses,
+    sessionGroup, member, setManagement, sharePlan, share, unshare, sync, externalList, refreshSharedKit,
     ownsRoot: (root) => Boolean(byRoot.get(root)), allowIndependentCourse: (id) =>
       db.prepare('UPDATE study_group_tasks SET dsh_only=0 WHERE task_id=?').run(id) }
 }
