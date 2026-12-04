@@ -21,14 +21,17 @@ const template = settings.template
 const maxInput = 8 * 1024 * 1024
 const holder = trimText(process.env.LP_STUDY_HOLDER, 100)
 const leaseMs = 20 * 60000
+const groupRoot = process.env.LP_STUDY_GROUP_ROOT
+const viaGroup = Boolean(groupRoot && !relative(dirname(root), groupRoot))
+const restricted = () => entry(root, [KIT, 'dsh-only.json'], 'file', 1024)
 function checkHostAccess() {
-  const path = entry(root, [KIT, 'dsh-only.json'], 'file', 1024)
+  const path = restricted()
   if (!path) return false
   const { fingerprint } = JSON.parse(readFileSync(path, 'utf8'))
   const proof = createHash('sha256').update(process.env.LP_STUDY_HOST_KEY || '').digest('hex')
   const parent = dirname(root)
   const fromHost = proof === fingerprint
-  if (fromHost || (process.env.LP_STUDY_GROUP_ROOT && !relative(parent, process.env.LP_STUDY_GROUP_ROOT))) {
+  if (fromHost || viaGroup) {
     const group = readGroupSettings(parent)
     if (group?.active && !relative(parent, group.root) &&
         group.tasks.some((task) => task.workspaceId === settings.id && task.folder === basename(root) && !task.missing)) return false
@@ -94,7 +97,7 @@ function transaction(run) {
     }
     const parentOnly = checkHostAccess()
     checkWriter(current.grouped || current.shared, parentOnly)
-    const result = run(parentOnly)
+    const result = run(parentOnly, current)
     db.exec('COMMIT')
     return result
   } catch (error) {
@@ -373,14 +376,17 @@ function runProgram() {
 
 const actions = {
   status,
-  acquire: (parentOnly) => {
+  acquire: (parentOnly, current) => {
     const lease = currentLease()
-    const replacesExternalLease = parentOnly && lease && !lease.holder.startsWith('dsh:')
+    // A direct entry may be closed while its previous holder is still waiting.
+    const replacesExternalLease = lease && ((parentOnly && !lease.holder.startsWith('dsh:')) ||
+      (restricted() && lease.holder.startsWith('direct:')))
     if (lease?.expires > Date.now() && !replacesExternalLease) {
       if (lease.holder !== holder) throw new Error('This course is in use by another agent.')
       return renewLease(holder)
     }
-    return renewLease((parentOnly ? 'dsh:' : '') + randomUUID())
+    const prefix = parentOnly ? 'dsh:' : current.grouped && !viaGroup && !hostCourseRoot ? 'direct:' : ''
+    return renewLease(prefix + randomUUID())
   },
   release: () => {
     const released = holder && db.prepare('DELETE FROM lp_study_lease WHERE workspace_id=? AND holder=?').run(settings.id, holder).changes

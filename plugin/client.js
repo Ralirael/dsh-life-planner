@@ -149,12 +149,20 @@ const DICTS = {
     studyGroupName: '分组名称',
     studyGroupWorkspace: '分组工作区',
     studyGroupAdd: '加入已有学习任务',
+    studyGroupNewCourse: '新建分组课程',
+    studyGroupNewFolderHint: '留空时在分组下创建课程目录',
+    studyGroupNewCourseHint: '也可选用分组下已有的直接子目录。课程随分组管理，分组共享后可从分组工作区访问。',
     studyGroupChooseToday: '选择今天的课程',
     studyGroupUnplanned: '今天待安排',
     studyGroupDshOnly: '仅 DSH',
     studyGroupSharedCourse: '随分组共享',
-    studyGroupExternalManagement: '同时允许外部 Agent 单独管理这门课',
+    studyGroupManagedCourse: '分组课程',
+    studyGroupIndependentCourse: '已开启独立 Agent 入口',
+    studyGroupCourseNoSync: '课程暂无同步记录',
+    studyGroupExternalManagement: '另开独立 Agent 入口',
+    studyGroupExternalManagementHint: '默认通过分组学习。只有需要从这门课的目录单独使用 Agent 时，才开启独立入口。',
     studyGroupReturnToParent: '交回分组管理',
+    studyGroupReturnConfirm: '关闭这门课的独立 Agent 入口？课程、目录和进度会保留。已共享的分组仍可访问这门课。',
     studyGroupMigration: '确认后把课程复制到分组目录并切换到新位置。原目录保留为备份。请先暂停该课程的 Agent。',
     studyTabShelf: '书架',
     studyTabMistakes: '错题集',
@@ -166,7 +174,7 @@ const DICTS = {
     studyExternalShare: '共享已有学习任务',
     studyExternalShared: 'DSH 与外部 Agent 共用',
     studyExternalPickExisting: '选择已有任务',
-    studyExternalShareTaskNote: '在原目录安装学习工具，沿用任务、进度和学习库。子课程可单独授权。',
+    studyExternalShareTaskNote: '在原目录安装学习工具，沿用任务、进度和学习库。',
     studyExternalShareGroupNote: '从分组工作区访问各门课程，继续沿用原有进度。',
     studyGroupSection: '任务分组',
     studyExternalSync: '立即同步',
@@ -691,12 +699,20 @@ const DICTS = {
     studyGroupName: 'Group name',
     studyGroupWorkspace: 'Group workspace',
     studyGroupAdd: 'Add an existing study task',
+    studyGroupNewCourse: 'New group course',
+    studyGroupNewFolderHint: 'Leave blank to create a course folder inside the group',
+    studyGroupNewCourseHint: 'You can also use an existing direct subfolder of the group. The shared group gives agents access to the course.',
     studyGroupChooseToday: 'Choose today’s courses',
     studyGroupUnplanned: 'No courses selected today',
     studyGroupDshOnly: 'DSH only',
     studyGroupSharedCourse: 'Shared via group',
-    studyGroupExternalManagement: 'Allow separate management by an external agent',
+    studyGroupManagedCourse: 'Group course',
+    studyGroupIndependentCourse: 'Direct agent access enabled',
+    studyGroupCourseNoSync: 'No course records synced yet',
+    studyGroupExternalManagement: 'Enable direct agent access',
+    studyGroupExternalManagementHint: 'Study through the group by default. Enable direct access only when an agent needs to work from this course folder.',
     studyGroupReturnToParent: 'Return to group management',
+    studyGroupReturnConfirm: 'Turn off direct agent access for this course? Its folder, group membership, and progress will be kept. A shared group can still access the course.',
     studyGroupMigration: 'Pause agents working on this course first. The course moves into the group folder and the original folder is kept as a backup.',
     studyTabShelf: 'Shelf',
     studyTabMistakes: 'Mistakes',
@@ -708,7 +724,7 @@ const DICTS = {
     studyExternalShare: 'Share an existing study task',
     studyExternalShared: 'Shared with DSH and external agents',
     studyExternalPickExisting: 'Select an existing task',
-    studyExternalShareTaskNote: 'Install the study tools in the original folder and keep its task, progress, and knowledge base. Individual courses can be shared separately.',
+    studyExternalShareTaskNote: 'Install the study tools in the original folder and keep its task, progress, and knowledge base.',
     studyExternalShareGroupNote: 'Access the courses from the group workspace and continue their existing progress.',
     studyGroupSection: 'Study group',
     studyExternalSync: 'Sync now',
@@ -7290,7 +7306,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.46`,
+      title: `${t('settings')} · v0.9.47`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -8054,7 +8070,7 @@ function ExternalStudyTab({ t, onReload }) {
   const [error, setError] = React.useState('');
   const longRequest = { timeout: 130000, retries: 0 };
   const fail = (reason) => setError(reason.message);
-  const load = () => api('external-studies').then(setFolders).catch(fail);
+  const load = () => api('external-studies', undefined, { fresh: true }).then(setFolders).catch(fail);
   const loadTargets = () => Promise.all([
     api('study-tasks', undefined, { fresh: true }).then(setTasks),
     api('study-groups', undefined, { fresh: true }).then(setGroups),
@@ -8084,9 +8100,8 @@ function ExternalStudyTab({ t, onReload }) {
   const afterChange = () => {
     setForm(null);
     setPreview(null);
-    load();
     onReload();
-    return loadTargets();
+    return Promise.all([load(), loadTargets()]);
   };
   const attach = (details) =>
     api('external-study.attach', { ...form, revision: details.revision, append: details.needsApproval }, longRequest).then(afterChange);
@@ -8126,11 +8141,24 @@ function ExternalStudyTab({ t, onReload }) {
     }
   };
   const displayUpdatedAt = (value) => value ? new Date(value).toLocaleString() : t('studyExternalWaiting');
+  const folderStatus = (folder) => {
+    if (folder.groupId) return [t('studyGroupSection'), t(folder.missing ? 'studyExternalMissing' : 'studyExternalShared')];
+    if (folder.parentGroupId) {
+      const parent = groups.find((item) => item.id === folder.parentGroupId);
+      const groupStatus = t(parent?.shared ? 'studyGroupSharedCourse' : 'studyGroupManagedCourse');
+      const sync = folder.missing ? t('studyExternalMissing') : folder.lastSync
+        ? displayUpdatedAt(folder.lastSync) : t('studyGroupCourseNoSync');
+      return [parent?.title ? `${groupStatus} · ${parent.title}` : groupStatus, t('studyGroupIndependentCourse'), sync];
+    }
+    return [folder.shared ? t('studyExternalShared') : folder.agent || t('studyExternalAgentPending'),
+      folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)];
+  };
   const shareTarget = (value) => {
     const group = groups.find((item) => item.id === value);
     const task = tasks.find((item) => item.id === value);
-    update({ groupId: group?.id || '', taskId: task?.id || '', path: group?.root || task?.workspacePath || '' });
+    update({ groupId: group?.id || '', taskId: task?.id || '', path: group?.root || task?.workspacePath || '', independent: false });
   };
+  const sharingChild = form?.share && !form.groupId && tasks.some((task) => task.id === form.taskId && task.parentGroupId);
   const errorMessage = error ? h('p', { className: 'lp-err', role: 'alert' }, error) : null;
   return h('div', { className: 'lp-body lp-external-workspaces' },
     h('div', { className: 'lp-group' },
@@ -8154,10 +8182,7 @@ function ExternalStudyTab({ t, onReload }) {
             h('div', { className: 'lp-external-info' },
               h('strong', null, folder.title),
               h('div', { className: 'lp-meta lp-external-path', title: folder.path }, folder.path),
-              h('div', { className: 'lp-meta' }, (folder.groupId
-                ? [t('studyGroupSection'), folder.missing ? t('studyExternalMissing') : t('studyExternalShared')]
-                : [folder.shared ? t('studyExternalShared') : folder.agent || t('studyExternalAgentPending'),
-                  folder.missing ? t('studyExternalMissing') : displayUpdatedAt(folder.lastSync)]).join(' · ')),
+              h('div', { className: 'lp-meta' }, folderStatus(folder).join(' · ')),
               folder.error && !folder.missing ? h('div', { className: 'lp-err' }, folder.error) : null,
               folder.habitsShared ? h('div', { className: 'lp-meta' }, t('studyExternalHabitsShared')) : null,
               folder.toolsShared ? h('div', { className: 'lp-meta' }, t('studyExternalToolsShared')) : null,
@@ -8180,7 +8205,7 @@ function ExternalStudyTab({ t, onReload }) {
                 onClick: () => refreshPreset(folder) }, t('studyExternalRefreshPreset')),
               h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                 onClick: () => {
-                  if (window.confirm(t('studyExternalDetachConfirm'))) {
+                  if (window.confirm(t(folder.parentGroupId ? 'studyGroupReturnConfirm' : 'studyExternalDetachConfirm'))) {
                     perform(() => (folder.parentGroupId
                       ? api('study-group.management', { id: folder.parentGroupId, taskId: folder.taskId, externalManagement: false })
                       : api('external-study.detach', { id: folder.id, groupId: folder.groupId })).then(afterChange));
@@ -8212,7 +8237,11 @@ function ExternalStudyTab({ t, onReload }) {
             }),
           ],
         }) : null,
-        form.share ? h('p', { className: 'lp-meta' }, t(form.groupId ? 'studyExternalShareGroupNote' : 'studyExternalShareTaskNote')) : null,
+        sharingChild ? h('label', { className: 'lp-tree-row' },
+          h('input', { type: 'checkbox', checked: Boolean(form.independent), disabled: busy,
+            onChange: (event) => update({ independent: event.target.checked }) }), t('studyGroupExternalManagement')) : null,
+        form.share ? h('p', { className: 'lp-meta' }, t(form.groupId ? 'studyExternalShareGroupNote'
+          : sharingChild ? 'studyGroupExternalManagementHint' : 'studyExternalShareTaskNote')) : null,
         h('div', { className: 'lp-external-path-field' },
           dialogField(t('studyExternalPath'), { value: form.path, onChange: (event) => update({ path: event.target.value }), disabled: busy, readOnly: Boolean(form.share) }),
           !form.share && h('button', { className: 'lp-btn-ghost', type: 'button', onClick: choose, disabled: busy }, t('studyExternalChoose')),
@@ -8237,7 +8266,7 @@ function ExternalStudyTab({ t, onReload }) {
       h(DialogActions, null,
         h('button', { className: 'lp-btn-ghost', type: 'button', onClick: close, disabled: busy }, t('cancel')),
       preview && !form.refreshId ? h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => { setPreview(null); setError(''); }, disabled: busy }, t('studyExternalBack')) : null,
-        h('button', { className: 'lp-btn', type: 'button', onClick: submit, disabled: busy || !form.path.trim() },
+        h('button', { className: 'lp-btn', type: 'button', onClick: submit, disabled: busy || !form.path.trim() || (sharingChild && !form.independent) },
           t(busy ? 'loading' : form.refreshId ? 'studyExternalRefreshPreset' : form.folder ? 'save'
             : form.share ? 'studyExternalShare' : preview ? 'studyExternalConfirm' : 'studyExternalImport')),
       ),
@@ -8902,7 +8931,11 @@ function studyLaneNodes(tasks, groups, showEmptyGroups = false) {
     parents.get(group.id).children.push(task);
   }
   if (showEmptyGroups) {
-    for (const group of groups) if (!group.tasks.length) nodes.push({ group, children: [] });
+    for (const group of groups) {
+      if (!parents.has(group.id) && group.tasks.every((task) => task.state === 'done' || task.doneToday)) {
+        nodes.push({ group, children: [] });
+      }
+    }
   }
   return nodes;
 }
@@ -8940,6 +8973,7 @@ function StudyGroups({ t, tasks, onReload, onError, overview = false, renderPlan
     add: (row) => setForm({ id: row.id, taskId: '', externalManagement: false }),
     choose: (row) => setForm({ id: row.id, taskIds: row.selectedTaskIds }),
     hasOptions: options.length > 0,
+    reload: load,
   };
   return h(React.Fragment, null, renderPlan ? renderPlan(groups, controls) : h('section', { className: 'lp-card lp-study-section' },
     h('div', { className: 'lp-group-head' }, h('strong', null, t('studyGroups'))),
@@ -8947,9 +8981,10 @@ function StudyGroups({ t, tasks, onReload, onError, overview = false, renderPlan
       h('summary', null, row.title, ' · ', row.selectedTaskIds.length
         ? row.completed + '/' + row.selectedTaskIds.length + ' ' + t('studyDone')
         : t('studyGroupUnplanned')),
-      row.tasks.map((task) => h('div', { className: 'lp-tree-row', key: task.id },
+      row.tasks.filter((task) => !overview || row.selectedTaskIds.includes(task.id)).map((task) => h('div', { className: 'lp-tree-row', key: task.id },
         h('span', { className: 'lp-title' }, task.title),
-        task.dshOnly && h('span', { className: 'lp-badge' }, t(row.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly')),
+        task.externalWorkspaceId && h('span', { className: 'lp-badge' }, t(task.dshOnly
+          ? (row.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly') : 'studyGroupIndependentCourse')),
         h('span', { className: 'lp-meta' }, task.doneToday ? t('studyDone') :
           t('studyNewLabel') + ' ' + task.answeredNew + '/' + task.targetNew + ' · ' +
           t('studyReviewLabel') + ' ' + task.answeredReview + '/' + task.targetReview)))))),
@@ -8965,11 +9000,12 @@ function StudyGroups({ t, tasks, onReload, onError, overview = false, renderPlan
             h('p', { className: 'lp-meta' }, t('studyGroupMigration')),
             dialogSelect(t('studyExternalTask'), { value: form.taskId, disabled: busy,
               options: [{ value: '', label: '—' }, ...options.map((task) => ({ value: task.id, label: task.title }))],
-              onChange: (taskId) => setForm({ ...form, taskId }) }),
+              onChange: (taskId) => setForm({ ...form, taskId, externalManagement: false }) }),
             h('label', { className: 'lp-tree-row' },
               h('input', { type: 'checkbox', checked: form.externalManagement, disabled: busy,
                 onChange: (event) => setForm({ ...form, externalManagement: event.target.checked }) }),
-              t('studyGroupExternalManagement')))
+              t('studyGroupExternalManagement')),
+            h('small', { className: 'lp-meta' }, t('studyGroupExternalManagementHint')))
           : group?.tasks.map((task) => h('label', { key: task.id, className: 'lp-tree-row' },
             h('input', { type: 'checkbox', checked: form.taskIds.includes(task.id),
               disabled: busy || ((task.scheduled || task.missing) && !form.taskIds.includes(task.id)),
@@ -9028,10 +9064,10 @@ function StudyPlanTab(props) {
     const timer = setInterval(loadWeek, 30000);
     return () => clearInterval(timer);
   }, []);
-  const openNewTask = () => {
+  const openNewTask = (group = null, reloadGroups) => {
     setCreateError('');
     setNewTask({
-      requestId: globalThis.crypto?.randomUUID?.(), title: '', workspacePath: '', template: 'list',
+      requestId: globalThis.crypto?.randomUUID?.(), group, reloadGroups, title: '', workspacePath: '', template: 'list',
       grading: 'neutral', dailyNew: 5, dailyReview: 10, subjectId: '', shelfIds: [], future: false, startAt: '',
     });
   };
@@ -9050,10 +9086,13 @@ function StudyPlanTab(props) {
   const createTask = (event) => {
     event.preventDefault();
     if (!newTask || creatingTask || choosingFolder || !newTask.title.trim()) return;
+    const { group, reloadGroups, ...fields } = newTask;
+    const method = group ? 'study-group.course.create' : 'studytask.create';
     setCreatingTask(true);
     setCreateError('');
-    return api('studytask.create', {
-      ...newTask,
+    return api(method, {
+      ...fields,
+      ...(group && { groupId: group.id }),
       title: newTask.title.trim(),
       workspacePath: newTask.workspacePath.trim(),
       dailyNew: Number(newTask.dailyNew),
@@ -9062,10 +9101,10 @@ function StudyPlanTab(props) {
     })
       .then(() => {
         setNewTask(null);
-        return Promise.all([reloadTasks(true), props.onReload()]);
+        return Promise.all([reloadTasks(true), reloadGroups?.(), props.onReload()]);
       })
       .catch((error) => {
-        setCreateError(error.message === 'unknown method: studytask.create' ? t('studyCreateNeedsRestart') : error.message);
+        setCreateError(error.message === `unknown method: ${method}` ? t('studyCreateNeedsRestart') : error.message);
       })
       .finally(() => setCreatingTask(false));
   };
@@ -9227,8 +9266,8 @@ function StudyPlanTab(props) {
             ' · ' + t('studyReviewLabel') + ' ' + (task.answeredReview || 0) + '/' + (task.targetReview || 0)),
           task.missing ? h('span', { className: 'lp-badge' }, t('studyTaskMissing')) : null)),
       task.externalWorkspaceId ? h('span', { className: 'lp-badge lp-external-badge' },
-        t(task.dshOnly ? (group?.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly')
-          : task.shared ? 'studyExternalShared' : 'studyExternalLabel')) : null,
+        t(group ? (task.dshOnly ? (group.shared ? 'studyGroupSharedCourse' : 'studyGroupDshOnly') : 'studyGroupIndependentCourse')
+          : (task.shared ? 'studyExternalShared' : 'studyExternalLabel'))) : null,
       h('span', { className: 'lp-actions lp-study-actions' },
         state === 'done' ? null : h('button', {
           className: 'lp-mini', type: 'button', title: t(state === 'todo' ? 'studySetStart' : 'studySchedule'),
@@ -9340,6 +9379,8 @@ function StudyPlanTab(props) {
             h('span', { className: 'lp-title' }, group.title),
             h('span', { className: 'lp-meta' }, children.length)),
           lane !== 'done' && h('div', { className: 'lp-study-branch-actions' },
+            h('button', { type: 'button', className: 'lp-btn-ghost',
+              onClick: () => openNewTask(group, controls.reload) }, t('studyGroupNewCourse')),
             h('button', { type: 'button', className: 'lp-btn-ghost', disabled: !controls.hasOptions,
               onClick: () => controls.add(group) }, t('studyGroupAdd')),
             h('button', { type: 'button', className: 'lp-btn-ghost',
@@ -9354,7 +9395,7 @@ function StudyPlanTab(props) {
       renderPlan: (groups, controls) => h(React.Fragment, null,
         h('div', { className: 'lp-study-create-actions' },
           h('button', { className: 'lp-btn-ghost', type: 'button', onClick: controls.create }, t('studyGroupCreate')),
-          h('button', { className: 'lp-btn', type: 'button', onClick: openNewTask }, t('studyTaskNew'))),
+          h('button', { className: 'lp-btn', type: 'button', onClick: () => openNewTask() }, t('studyTaskNew'))),
         h('div', { className: 'lp-study-planner-grid' },
       h('section', { className: 'lp-card lp-study-section', ...dropZone('active') },
         sectionTitle(t('studyTaskList'), active.length),
@@ -9458,7 +9499,7 @@ function StudyPlanTab(props) {
     ) : null,
     newTask ? h(
       Modal,
-      { title: t('studyTaskNew'), onClose: closeNewTask },
+      { title: newTask.group ? `${t('studyGroupNewCourse')} · ${newTask.group.title}` : t('studyTaskNew'), onClose: closeNewTask },
       h('form', { id: 'lp-create-study-task', className: 'lp-dialog-stack', onSubmit: createTask },
         dialogField(t('studyTaskTitle'), {
           required: true, autoFocus: true, disabled: creatingTask, value: newTask.title,
@@ -9466,11 +9507,12 @@ function StudyPlanTab(props) {
         }),
         h('div', { className: 'lp-external-path-field' },
           dialogField(t('studyNewTaskFolder'), {
-            value: newTask.workspacePath, placeholder: t('studyNewTaskFolderHint'), disabled: creatingTask || choosingFolder,
+            value: newTask.workspacePath, placeholder: t(newTask.group ? 'studyGroupNewFolderHint' : 'studyNewTaskFolderHint'), disabled: creatingTask || choosingFolder,
             onChange: (event) => updateNewTask({ workspacePath: event.target.value }),
           }),
           h('button', { className: 'lp-btn-ghost', type: 'button', onClick: chooseTaskFolder,
             disabled: creatingTask || choosingFolder }, t('studyExternalChoose'))),
+        newTask.group ? h('p', { className: 'lp-meta' }, t('studyGroupNewCourseHint')) : null,
         h('div', { className: 'lp-dialog-grid' },
           dialogSelect(t('studyTaskTemplate'), {
             value: newTask.template, disabled: creatingTask, options: TEMPLATE_OPTIONS,

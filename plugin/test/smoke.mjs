@@ -9,7 +9,7 @@ import { mkdtemp, mkdir } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { rejects } from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { calendarWithWeather, shouldRefreshCalendar, shouldRetryWeather } from '../src/host/calendar-advice.js'
@@ -2125,6 +2125,25 @@ const sharedGroup = await post('external-study.attach', { ...shareGroupForm, rev
 assert(sharedGroup.status === 200 && (await get('external-studies')).json.data.some((row) => row.groupId === parent.id) &&
   !(await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id),
   'sharing a parent shows the group and keeps its default courses attached only through the parent: ' + (sharedGroup.json.error || ''))
+const { randomUUID: makeCourseRequestId } = await import('node:crypto')
+const groupCourseInput = { groupId: parent.id, title: 'New planned course', future: true, requestId: makeCourseRequestId() }
+const groupCourse = await post('study-group.course.create', groupCourseInput)
+const groupCourseRetry = await post('study-group.course.create', groupCourseInput)
+assert(groupCourse.status === 200 && groupCourse.json.data.parentGroupId === parent.id &&
+  groupCourse.json.data.dshOnly && groupCourse.json.data.scheduled &&
+  dirname(groupCourse.json.data.workspacePath) === groupRoot && groupCourseRetry.json.data.id === groupCourse.json.data.id &&
+  !(await get('external-studies')).json.data.some((row) => row.taskId === groupCourse.json.data.id),
+  'creating a future course directly in a shared group uses a child folder and does not create a direct entry')
+const pickedCourseRoot = join(groupRoot, 'Existing course folder')
+await mkdir(pickedCourseRoot)
+await writeFixtureFile(join(pickedCourseRoot, 'notes.md'), 'Keep these notes')
+const pickedCourse = await post('study-group.course.create', { groupId: parent.id, title: 'Picked folder', workspacePath: pickedCourseRoot })
+assert(pickedCourse.status === 200 && pickedCourse.json.data.workspacePath === pickedCourseRoot && pickedCourse.json.data.dshOnly &&
+  await readFixtureFile(join(pickedCourseRoot, 'notes.md'), 'utf8') === 'Keep these notes',
+  'a course can be created in an existing direct subfolder without changing its files')
+const rejectedGroupCourse = await post('study-group.course.create', { groupId: parent.id, title: 'Outside the group', workspacePath: courseRoot })
+assert(rejectedGroupCourse.status === 400 && !(await get('study-tasks')).json.data.some((task) => task.title === 'Outside the group'),
+  'a directory outside the group cannot leave a partial task behind')
 const groupKit = join(groupRoot, '.dsh-study', 'group.mjs')
 const groupExternal = (args, input, holder = '') => {
   const result = runExternalNode(process.execPath, [groupKit, ...args], {
@@ -2135,6 +2154,101 @@ const groupExternal = (args, input, holder = '') => {
   return JSON.parse(result.stdout)
 }
 assert(groupExternal(['status']).tasks.some((row) => row.id === nestedTask.id), 'the parent helper lists existing courses')
+assert(groupExternal(['status']).tasks.some((row) => row.id === groupCourse.json.data.id && !row.missing && row.scheduled),
+  'a parent agent sees newly created future courses immediately')
+const plannedCourseId = groupCourse.json.data.id
+assert((await post('studytask.schedule', { id: plannedCourseId, future: false })).status === 200 &&
+  groupExternal(['status']).tasks.some((row) => row.id === plannedCourseId && !row.scheduled),
+  'starting a future course updates the shared group immediately')
+events.get('agent/created')({ agent: { session: { id: 'parent-group', preset: 'study-teach', cwd: groupRoot } } })
+const parentBeat = Date.now() - 30000
+await beat('parent-group', 'group-audit', true, new Date(parentBeat).toISOString())
+await beat('parent-group', 'group-audit', false, new Date(parentBeat + 12000).toISOString())
+assert((await get('habits')).json.data.sessions.some((session) => session.title === parent.title && session.seconds === 12),
+  'DSH group sessions are named in measured study activity without multiplying their duration by course count')
+const goalsBeforeSelection = (await get('habits')).json.data.studyGoalDays
+assert((await post('study-group.today', { id: parent.id, taskIds: [plannedCourseId] })).status === 200 &&
+  (await get('habits')).json.data.studyGoalDays === goalsBeforeSelection + 1,
+  'selected group goals are included in completion habits before an answer is recorded')
+const refreshLocalTip = async () => {
+  await post('settings.save', { patch: { dailyAdvice: true } })
+  await post('settings.save', { patch: { dailyAdvice: false } })
+  return (await get('tip')).json.data.text
+}
+assert((await refreshLocalTip()).includes(groupCourseInput.title), 'local study advice prioritizes the selected group course')
+const beforeDeferral = groupExternal(['status'])
+assert((await post('item.board', { id: groupCourse.json.data.itemId, column: 'todo' })).status === 200,
+  'the planning board accepts a group course in the to-do column')
+const deferredGroup = groupExternal(['status'])
+assert(deferredGroup.tasks.some((task) => task.id === plannedCourseId && task.scheduled) &&
+  !deferredGroup.selectedTaskIds.includes(plannedCourseId) && deferredGroup.revision > beforeDeferral.revision &&
+  (await get('habits')).json.data.studyGoalDays === goalsBeforeSelection,
+  'board deferral updates external scheduling and clears the active study day selection')
+assert((await post('item.board', { id: groupCourse.json.data.itemId, column: 'doing' })).status === 200 &&
+  groupExternal(['status']).tasks.some((task) => task.id === plannedCourseId && !task.scheduled) &&
+  !(await refreshLocalTip()).includes(groupCourseInput.title),
+  'bringing a course back starts it immediately without putting it back in today’s selected goals')
+const shelfFolderBefore = join(groupRoot, 'Shelf before relinking')
+const shelfFolderAfter = join(groupRoot, 'Shelf after relinking')
+await mkdir(shelfFolderBefore)
+await mkdir(shelfFolderAfter)
+await writeFixtureFile(join(shelfFolderBefore, 'before.txt'), 'Prior listing')
+await writeFixtureFile(join(shelfFolderAfter, 'after.txt'), 'Current listing')
+const groupedShelf = (await post('shelf.add', { kind: 'dir', path: shelfFolderBefore })).json.data
+await post('studytask.materials', { id: plannedCourseId, shelfIds: [groupedShelf.id] })
+const groupedMistake = await post('mistake.add', { taskId: plannedCourseId, question: 'A cited exercise', answer: 'A complete answer',
+  sources: [{ shelfId: groupedShelf.id, file: 'exercise.pdf', pdfPage: 7, bookPage: '11' }] })
+assert(groupedMistake.status === 200 && groupedMistake.json.data.sources[0].path === shelfFolderBefore,
+  'adding a mistake fills its exact citation from the registered shelf item')
+await post('shelf.update', { id: groupedShelf.id, patch: { path: shelfFolderAfter } })
+const movedShelf = (await get('shelf')).json.data.find((item) => item.id === groupedShelf.id)
+assert(movedShelf.listing.includes('after.txt') && !movedShelf.listing.includes('before.txt') &&
+  groupExternal(['course', plannedCourseId, 'status']).shelf.some((shelf) => shelf.id === groupedShelf.id && shelf.path === shelfFolderAfter),
+  'changing a shelf folder rebuilds its listing and updates the attached course snapshot')
+await post('shelf.delete', { id: groupedShelf.id })
+assert(!groupExternal(['course', plannedCourseId, 'status']).shelf.some((shelf) => shelf.id === groupedShelf.id) &&
+  existsSync(join(shelfFolderAfter, 'after.txt')), 'removing a shelf link updates the course without removing the source file')
+const citationBrief = (await post('mistake.brief', { id: groupedMistake.json.data.id })).json.data.prompt
+assert(citationBrief.includes(shelfFolderBefore) && citationBrief.includes('exercise.pdf') && citationBrief.includes('PDF 第 7 页') &&
+  citationBrief.includes('印刷页 11'), 'a stored mistake retains its exact citation after the shelf is relocated and removed')
+const pickedCourseId = pickedCourse.json.data.id
+const pickedManifest = join(pickedCourseRoot, '.dsh-study', 'workspace.json')
+await renameExternalFolder(pickedManifest, pickedManifest + '.backup')
+try {
+  assert((await get('study-groups')).json.data.find((row) => row.id === parent.id).tasks.some((row) => row.id === pickedCourseId && row.missing) &&
+    groupExternal(['status']).tasks.some((row) => row.id === pickedCourseId && row.missing) &&
+    (await post('study-group.today', { id: parent.id, taskIds: [pickedCourseId] })).status === 400,
+    'a course without its manifest is unavailable on both sides and cannot be newly selected today')
+} finally {
+  await renameExternalFolder(pickedManifest + '.backup', pickedManifest)
+}
+const pickedSelection = await post('study-group.today', { id: parent.id, taskIds: [pickedCourseId] })
+const pickedRevision = groupExternal(['status']).revision
+const removedGroupCourse = await post('studytask.delete', { id: pickedCourseId })
+const afterCourseRemoval = groupExternal(['status'])
+assert(pickedSelection.status === 200 && removedGroupCourse.status === 200 &&
+  !afterCourseRemoval.tasks.some((row) => row.id === pickedCourseId) && !afterCourseRemoval.selectedTaskIds.includes(pickedCourseId) &&
+  afterCourseRemoval.revision > pickedRevision && !JSON.parse(await readExternalFile(pickedManifest, 'utf8')).active &&
+  await readFixtureFile(join(pickedCourseRoot, 'notes.md'), 'utf8') === 'Keep these notes',
+  'deleting a group course clears its selection and share while retaining its files')
+const sharedBeforeGroupingRoot = join(home, 'Shared before grouping')
+await mkdir(sharedBeforeGroupingRoot)
+const sharedBeforeGrouping = (await post('studytask.create', { title: 'Shared before grouping', workspacePath: sharedBeforeGroupingRoot })).json.data
+const standaloneShare = { taskId: sharedBeforeGrouping.id, path: sharedBeforeGroupingRoot, share: true }
+const standalonePreview = (await post('external-study.preview', standaloneShare)).json.data
+const standaloneAttached = await post('external-study.attach', { ...standaloneShare, revision: standalonePreview.revision, append: true })
+assert(standaloneAttached.status === 200,
+  'a planned course can be shared before it joins a group')
+const oldCourseLease = externalTool(sharedBeforeGroupingRoot, ['acquire']).holder
+const oldCourseWorkspace = standaloneAttached.json.data.id
+const groupJoin = await post('study-group.attach', { id: parent.id, taskId: sharedBeforeGrouping.id })
+const movedCourse = groupJoin.json.data?.tasks.find((row) => row.id === sharedBeforeGrouping.id)
+assert(groupJoin.status === 200 && movedCourse?.dshOnly && !movedCourse.shared && movedCourse.externalWorkspaceId === oldCourseWorkspace &&
+  !(await get('external-studies')).json.data.some((row) => row.taskId === sharedBeforeGrouping.id),
+  'joining an already shared course transfers it to group management by default and preserves its workspace identity')
+const newCourseLease = groupExternal(['course', sharedBeforeGrouping.id, 'acquire']).holder
+assert(newCourseLease && newCourseLease !== oldCourseLease, 'a shared group can take over from the retired standalone folder immediately')
+groupExternal(['course', sharedBeforeGrouping.id, 'release'], undefined, newCourseLease)
 const requestTool = async (root, script, name, payload) => {
   const args = name === 'tools' ? ['tools'] : ['call', name, '-']
   const child = startExternalNode(process.execPath, [script, ...args], { cwd: root, windowsHide: true })
@@ -2259,21 +2373,31 @@ await orderedSet('ffffffff-ffff-ffff-ffff-ffffffffffff', 5, new Date(Date.now() 
 await post('external-study.sync', {})
 assert((await get('study-tasks')).json.data.find((row) => row.id === nestedTask.id).dailyNew === 6,
   'queued updates are processed in submission order even when request filenames sort in the opposite order')
-await post('external-study.detach', { id: parent.id, groupId: parent.id })
-assert(runExternalNode(process.execPath, [groupKit, 'status'], { cwd: groupRoot, encoding: 'utf8' }).status !== 0 &&
-  (await get('external-studies')).json.data.some((row) => row.taskId === oldTask.id) &&
-  (await get('study-groups')).json.data.find((group) => group.id === parent.id).selectedTaskIds[0] === nestedTask.id,
-  'disabling parent sharing preserves independently shared courses and group data')
-const childShareForm = { path: nestedCourse, taskId: nestedTask.id, share: true }
+const childShareBase = { path: nestedCourse, taskId: nestedTask.id, share: true }
+const unconfirmedShare = await post('external-study.preview', childShareBase)
+assert(unconfirmedShare.status === 400 && !(await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id),
+  'a grouped course requires an explicit direct-sharing choice')
+const childShareForm = { ...childShareBase, independent: true }
 const childPreview = (await post('external-study.preview', childShareForm)).json.data
 const directShare = await post('external-study.attach', { ...childShareForm, revision: childPreview.revision, append: true })
 assert(directShare.status === 200 && externalTool(nestedCourse, ['status']).answeredNew === 1 &&
   (await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id && row.parentGroupId === parent.id),
   'the same picker can share a parent-managed course independently while retaining its history and parent')
-await post('study-group.management', { id: parent.id, taskId: nestedTask.id, externalManagement: false })
-assert(!(await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id) &&
-  (await get('study-groups')).json.data.find((group) => group.id === parent.id).tasks.some((row) => row.id === nestedTask.id),
-  'returning an independently shared course to the parent keeps the task in the tree')
+const directHolder = externalTool(nestedCourse, ['acquire']).holder
+const returnedCourse = await post('study-group.management', { id: parent.id, taskId: nestedTask.id, externalManagement: false })
+const returnedWorkspaces = (await get('external-studies')).json.data
+assert(returnedCourse.status === 200 && returnedCourse.json.data.selectedTaskIds.includes(nestedTask.id) &&
+  !returnedWorkspaces.some((row) => row.taskId === nestedTask.id) && returnedWorkspaces.some((row) => row.groupId === parent.id) &&
+  groupExternal(['course', nestedTask.id, 'status']).answeredNew === 1,
+  'returning a course removes its direct entry and preserves access and progress through its shared parent')
+const returnedHolder = groupExternal(['course', nestedTask.id, 'acquire']).holder
+assert(returnedHolder !== directHolder, 'the shared parent can take over immediately when the direct entry closes')
+groupExternal(['course', nestedTask.id, 'release'], undefined, returnedHolder)
+await post('external-study.detach', { id: parent.id, groupId: parent.id })
+assert(runExternalNode(process.execPath, [groupKit, 'status'], { cwd: groupRoot, encoding: 'utf8' }).status !== 0 &&
+  (await get('external-studies')).json.data.some((row) => row.taskId === oldTask.id) &&
+  (await get('study-groups')).json.data.find((group) => group.id === parent.id).selectedTaskIds[0] === nestedTask.id,
+  'disabling parent sharing preserves independently shared courses and group data')
 
 const sharedRoot = join(home, 'Shared in place')
 await mkdir(sharedRoot)
@@ -2414,6 +2538,30 @@ const queued = restoredDb.prepare('SELECT item_id FROM notifications WHERE item_
 assert(queued.length === 1 && queued[0].item_id === shortOne.id,
   'the weekday reminder cap applies before and after midnight even when weekend reminders are disabled')
 restoredDb.close()
+
+const resetRoot = join(home, 'Reset shared learning fixture')
+const resetGroup = (await restoreRequest('POST', 'study-group.create', { title: 'Reset shared group', root: resetRoot })).json.data
+const resetCourse = (await restoreRequest('POST', 'study-group.course.create', { groupId: resetGroup.id, title: 'Keep files' })).json.data
+const resetShare = { groupId: resetGroup.id, path: resetRoot, share: true }
+const resetPreview = (await restoreRequest('POST', 'external-study.preview', resetShare)).json.data
+assert((await restoreRequest('POST', 'external-study.attach', { ...resetShare, revision: resetPreview.revision, append: true })).status === 200,
+  'a test group shares its managed course through the parent')
+await writeFixtureFile(join(resetCourse.workspacePath, 'saved-notes.md'), 'Retain these files')
+await call('planner_reset', { scope: 'all', confirm: true })
+const resetSnapshot = JSON.parse(await readExternalFile(join(resetRoot, '.dsh-study', 'group.json'), 'utf8'))
+const resetChildSnapshot = JSON.parse(await readExternalFile(join(resetCourse.workspacePath, '.dsh-study', 'workspace.json'), 'utf8'))
+assert(!resetSnapshot.active && !resetChildSnapshot.active && (await restoreRequest('GET', 'external-studies')).json.data.length === 0 &&
+  await readFixtureFile(join(resetCourse.workspacePath, 'saved-notes.md'), 'utf8') === 'Retain these files',
+  'resetting the isolated planner retires group and child entry points while keeping course files')
+const recreatedGroup = (await restoreRequest('POST', 'study-group.create', { title: 'Reuse the group folder', root: resetRoot })).json.data
+const recreatedCourse = await restoreRequest('POST', 'study-group.course.create', {
+  groupId: recreatedGroup.id, title: 'Reuse the course folder', workspacePath: resetCourse.workspacePath,
+})
+const recreatedShare = { groupId: recreatedGroup.id, path: resetRoot, share: true }
+const recreatedPreview = (await restoreRequest('POST', 'external-study.preview', recreatedShare)).json.data
+assert(recreatedCourse.status === 200 && recreatedCourse.json.data.dshOnly &&
+  (await restoreRequest('POST', 'external-study.attach', { ...recreatedShare, revision: recreatedPreview.revision, append: true })).status === 200,
+  'retired group and course folders can be registered again without replacing their files')
 
 console.log('\nsmoke test passed')
 // The host half starts its minute tick; this harness has no teardown, so exit.
