@@ -82,9 +82,9 @@ function StudyGroups({ t, tasks, onReload, onError, overview = false, renderPlan
       onClose: () => { if (!busy) setForm(null); } },
       h('form', { onSubmit: save },
         !form.id ? h('div', { className: 'lp-field' },
-          dialogField(t('studyTaskTitle'), { value: form.title, required: true, disabled: busy,
+          dialogField(t('studyGroupName'), { value: form.title, required: true, disabled: busy,
             onChange: (event) => setForm({ ...form, title: event.target.value }) }),
-          dialogField(t('studyExternalPath'), { value: form.root, required: true, disabled: busy,
+          dialogField(t('studyGroupWorkspace'), { value: form.root, required: true, disabled: busy,
             onChange: (event) => setForm({ ...form, root: event.target.value }) }))
           : attaching ? h('div', { className: 'lp-field' },
             h('p', { className: 'lp-meta' }, t('studyGroupMigration')),
@@ -121,18 +121,11 @@ function StudyPlanTab(props) {
   const [scheduleError, setScheduleError] = React.useState('');
   const [tasks, setTasks] = React.useState([]);
   const [weekMinutes, setWeekMinutes] = React.useState(null);
-  const [newTitle, setNewTitle] = React.useState(() => `学习任务 ${dayKey(new Date()).slice(5)}`);
-  const [newPath, setNewPath] = React.useState(() => {
-    try {
-      return localStorage.getItem('lpStudyPath') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [newTemplate, setNewTemplate] = React.useState('list');
   const [editingTask, setEditingTask] = React.useState(null);
-  const [showNew, setShowNew] = React.useState(false);
-  const [newShelf, setNewShelf] = React.useState([]);
+  const [newTask, setNewTask] = React.useState(null);
+  const [creatingTask, setCreatingTask] = React.useState(false);
+  const [choosingFolder, setChoosingFolder] = React.useState(false);
+  const [createError, setCreateError] = React.useState('');
   const [subjectEditing, setSubjectEditing] = React.useState(null);
   const [subjectForm, setSubjectForm] = React.useState({ title: '', examDate: '', note: '' });
   const [taskForm, setTaskForm] = React.useState({ title: '', workspacePath: '', template: 'list' });
@@ -160,32 +153,46 @@ function StudyPlanTab(props) {
     const timer = setInterval(loadWeek, 30000);
     return () => clearInterval(timer);
   }, []);
+  const openNewTask = () => {
+    setCreateError('');
+    setNewTask({
+      requestId: globalThis.crypto?.randomUUID?.(), title: '', workspacePath: '', template: 'list',
+      grading: 'neutral', dailyNew: 5, dailyReview: 10, subjectId: '', shelfIds: [], future: false, startAt: '',
+    });
+  };
+  const closeNewTask = () => { if (!creatingTask && !choosingFolder) setNewTask(null); };
+  const updateNewTask = (patch) => {
+    setCreateError('');
+    setNewTask((current) => current && { ...current, ...patch });
+  };
+  const chooseTaskFolder = () => {
+    setChoosingFolder(true);
+    api('external-study.choose', {}, { timeout: 130000, retries: 0 })
+      .then(({ path }) => { if (path) updateNewTask({ workspacePath: path }); })
+      .catch((error) => setCreateError(error.message))
+      .finally(() => setChoosingFolder(false));
+  };
   const createTask = (event) => {
     event.preventDefault();
-    const title = newTitle.trim();
-    const path = newPath.trim();
-    if (!title || !path) return;
-    api('studytask.register', { title, workspacePath: path, template: newTemplate })
-      .then((result) => {
-        const taskId = result && result.id;
-        if (taskId && newShelf.length > 0) {
-          return api('studytask.materials', { id: taskId, shelfIds: newShelf }).then(() => result);
-        }
-        return result;
-      })
+    if (!newTask || creatingTask || choosingFolder || !newTask.title.trim()) return;
+    setCreatingTask(true);
+    setCreateError('');
+    return api('studytask.create', {
+      ...newTask,
+      title: newTask.title.trim(),
+      workspacePath: newTask.workspacePath.trim(),
+      dailyNew: Number(newTask.dailyNew),
+      dailyReview: Number(newTask.dailyReview),
+      startAt: newTask.future && newTask.startAt ? new Date(newTask.startAt).toISOString() : '',
+    })
       .then(() => {
-        try {
-          localStorage.setItem('lpStudyPath', path);
-        } catch {
-          /* storage may be unavailable */
-        }
-        setNewTitle(`学习任务 ${dayKey(new Date()).slice(5)}`);
-        setNewPath(path);
-        setShowNew(false);
-        setNewShelf([]);
-        return reloadTasks(true);
+        setNewTask(null);
+        return Promise.all([reloadTasks(true), props.onReload()]);
       })
-      .catch((err) => props.onError(err.message));
+      .catch((error) => {
+        setCreateError(error.message === 'unknown method: studytask.create' ? t('studyCreateNeedsRestart') : error.message);
+      })
+      .finally(() => setCreatingTask(false));
   };
   const openTask = (task) => {
     setEditingTask(task);
@@ -203,7 +210,9 @@ function StudyPlanTab(props) {
         workspacePath: taskForm.workspacePath.trim(),
         template: taskForm.template,
         grading: taskForm.grading,
-        ...(editingTask.externalWorkspaceId ? { dailyNew: Number(taskForm.dailyNew), dailyReview: Number(taskForm.dailyReview) } : {}),
+        ...(Number(taskForm.dailyNew) !== (editingTask.dailyNew ?? 5) ||
+          Number(taskForm.dailyReview) !== (editingTask.dailyReview ?? 10)
+          ? { dailyNew: Number(taskForm.dailyNew), dailyReview: Number(taskForm.dailyReview) } : {}),
         ...(taskForm.subjectId !== (editingTask.subjectId || '') ? { subjectId: taskForm.subjectId || null } : {}),
       },
     })
@@ -305,6 +314,18 @@ function StudyPlanTab(props) {
 
   const sectionTitle = (label, count, action) => h('div', { className: 'lp-study-section-head' },
     h('h3', null, label), h('span', { className: 'lp-study-section-count' }, count), action);
+  const taskGoals = (form, update, disabled = false) => h('div', { className: 'lp-dialog-grid' },
+    ...[['dailyNew', 'studyExternalNewTarget'], ['dailyReview', 'studyExternalReviewTarget']].map(([key, label]) =>
+      dialogField(t(label), {
+        type: 'number', min: 0, max: 200, required: true, disabled, value: form[key],
+        onChange: (event) => update({ [key]: event.target.value }),
+      })));
+  const taskSubject = (value, onChange, disabled = false) => dialogSelect(t('studySubjects'), {
+    value, onChange, disabled, options: [
+      { value: '', label: t('studyNoSubjectLink') },
+      ...data.subjects.map((subject) => ({ value: subject.id, label: subject.title })),
+    ],
+  });
   const editTitle = (value, action) => h('button', {
     type: 'button',
     className: 'lp-title lp-study-task-title',
@@ -456,12 +477,12 @@ function StudyPlanTab(props) {
     { className: 'lp-body lp-study-planner' },
     h(StudyGroups, { t, tasks, onReload: () => { reloadTasks(true); props.onReload(); }, onError: props.onError,
       renderPlan: (groups, controls) => h(React.Fragment, null,
+        h('div', { className: 'lp-study-create-actions' },
+          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: controls.create }, t('studyGroupCreate')),
+          h('button', { className: 'lp-btn', type: 'button', onClick: openNewTask }, t('studyTaskNew'))),
         h('div', { className: 'lp-study-planner-grid' },
       h('section', { className: 'lp-card lp-study-section', ...dropZone('active') },
-        sectionTitle(t('studyTaskList'), active.length,
-          h('div', { className: 'lp-study-branch-actions' },
-            h('button', { className: 'lp-btn-ghost', type: 'button', onClick: controls.create }, '+ ' + t('studyGroupCreate')),
-            h('button', { className: 'lp-btn', type: 'button', onClick: () => setShowNew(true) }, '+ ' + t('studyTaskAdd')))),
+        sectionTitle(t('studyTaskList'), active.length),
         weekMinutes !== null ? h('div', { className: 'lp-meta lp-study-lane-meta' }, t('studyWeekPlan').replace('{n}', weekMinutes)) : null,
         renderLane(active, groups, controls, 'active', t('studyNoActive'))),
       h('section', { className: 'lp-card lp-study-section', ...dropZone('future') },
@@ -532,29 +553,13 @@ function StudyPlanTab(props) {
           options: ['strict', 'neutral', 'lenient'].map((value) => ({ value, label: t('studyGrading_' + value) })),
         }),
       ),
-      editingTask.externalWorkspaceId ? h('div', { className: 'lp-dialog-grid' },
-        dialogField(t('studyExternalNewTarget'), {
-          type: 'number', min: 0, max: 200, value: taskForm.dailyNew,
-          onChange: (event) => setTaskForm({ ...taskForm, dailyNew: event.target.value }),
-        }),
-        dialogField(t('studyExternalReviewTarget'), {
-          type: 'number', min: 0, max: 200, value: taskForm.dailyReview,
-          onChange: (event) => setTaskForm({ ...taskForm, dailyReview: event.target.value }),
-        }),
-      ) : null,
+      taskGoals(taskForm, (patch) => setTaskForm({ ...taskForm, ...patch })),
       h(DialogDisclosure, { title: t('studyTaskLinks') },
         editingTask.parentGroupId ? h('label', { className: 'lp-tree-row' },
           h('input', { type: 'checkbox', checked: taskForm.externalManagement,
             onChange: (event) => setTaskForm({ ...taskForm, externalManagement: event.target.checked }) }),
           t('studyGroupExternalManagement')) : null,
-        dialogSelect(t('studySubjects'), {
-          value: taskForm.subjectId,
-          onChange: (subjectId) => setTaskForm({ ...taskForm, subjectId }),
-          options: [
-            { value: '', label: t('studyNoSubjectLink') },
-            ...data.subjects.map((subject) => ({ value: subject.id, label: subject.title })),
-          ],
-        }),
+        taskSubject(taskForm.subjectId, (subjectId) => setTaskForm({ ...taskForm, subjectId })),
         h(ShelfPicker, { t, items: props.shelf, selected: taskShelf, onChange: setTaskShelf }),
       ),
       h(DialogActions, null,
@@ -576,28 +581,50 @@ function StudyPlanTab(props) {
         h('button', { className: 'lp-btn', type: 'button', onClick: saveTask }, t('save')),
       ),
     ) : null,
-    showNew ? h(
+    newTask ? h(
       Modal,
-      { title: t('studyTaskNew'), onClose: () => setShowNew(false) },
-      dialogField(t('studyTaskTitle'), {
-        value: newTitle,
-        onChange: (event) => setNewTitle(event.target.value),
-      }),
-      dialogField(t('studyTaskPath'), {
-        value: newPath,
-        onChange: (event) => setNewPath(event.target.value),
-      }),
-      dialogSelect(t('studyTaskTemplate'), {
-        value: newTemplate,
-        onChange: setNewTemplate,
-        options: TEMPLATE_OPTIONS,
-      }),
-      h(DialogDisclosure, { title: t('studyTaskShelf') },
-        h(ShelfPicker, { t, items: props.shelf, selected: newShelf, onChange: setNewShelf }),
+      { title: t('studyTaskNew'), onClose: closeNewTask },
+      h('form', { id: 'lp-create-study-task', className: 'lp-dialog-stack', onSubmit: createTask },
+        dialogField(t('studyTaskTitle'), {
+          required: true, autoFocus: true, disabled: creatingTask, value: newTask.title,
+          onChange: (event) => updateNewTask({ title: event.target.value }),
+        }),
+        h('div', { className: 'lp-external-path-field' },
+          dialogField(t('studyNewTaskFolder'), {
+            value: newTask.workspacePath, placeholder: t('studyNewTaskFolderHint'), disabled: creatingTask || choosingFolder,
+            onChange: (event) => updateNewTask({ workspacePath: event.target.value }),
+          }),
+          h('button', { className: 'lp-btn-ghost', type: 'button', onClick: chooseTaskFolder,
+            disabled: creatingTask || choosingFolder }, t('studyExternalChoose'))),
+        h('div', { className: 'lp-dialog-grid' },
+          dialogSelect(t('studyTaskTemplate'), {
+            value: newTask.template, disabled: creatingTask, options: TEMPLATE_OPTIONS,
+            onChange: (template) => updateNewTask({ template }),
+          }),
+          dialogSelect(t('studyGrading'), {
+            value: newTask.grading, disabled: creatingTask,
+            options: ['strict', 'neutral', 'lenient'].map((value) => ({ value, label: t('studyGrading_' + value) })),
+            onChange: (grading) => updateNewTask({ grading }),
+          })),
+        taskGoals(newTask, updateNewTask, creatingTask),
+        h(DialogDisclosure, { title: t('studyTaskLinks') },
+          taskSubject(newTask.subjectId, (subjectId) => updateNewTask({ subjectId }), creatingTask),
+          h(ShelfPicker, { t, items: props.shelf, selected: newTask.shelfIds, onChange: (shelfIds) => updateNewTask({ shelfIds }) })),
+        h(DialogDisclosure, { title: t('studySchedule') },
+          h('label', { className: 'lp-tree-row' },
+            h('input', { type: 'checkbox', checked: newTask.future, disabled: creatingTask,
+              onChange: (event) => updateNewTask({ future: event.target.checked }) }),
+            t('studyUpcoming')),
+          newTask.future ? dialogField(t('studyStartOptional'), {
+            type: 'datetime-local', value: newTask.startAt, disabled: creatingTask,
+            onChange: (event) => updateNewTask({ startAt: event.target.value }),
+          }) : null),
+        createError ? h('p', { className: 'lp-err', role: 'alert' }, createError) : null,
       ),
       h(DialogActions, null,
-        h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => setShowNew(false) }, t('cancel')),
-        h('button', { className: 'lp-btn', type: 'button', onClick: createTask }, t('studyTaskAdd')),
+        h('button', { className: 'lp-btn-ghost', type: 'button', onClick: closeNewTask, disabled: creatingTask || choosingFolder }, t('cancel')),
+        h('button', { className: 'lp-btn', type: 'submit', form: 'lp-create-study-task',
+          disabled: creatingTask || choosingFolder || !newTask.title.trim() }, t(creatingTask ? 'loading' : 'studyTaskNew')),
       ),
     ) : null,
     subjectEditing ? h(

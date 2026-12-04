@@ -44,7 +44,7 @@ const fakeWindow = {
 }
 
 const run = new Function('window', code.replace('__internals: {',
-  '__internals: { api, createStudyClock, queueStudyActivity, BoardView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, ExternalStudyTab, studyLaneNodes, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
+  '__internals: { api, createStudyClock, queueStudyActivity, BoardView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, ExternalStudyTab, StudyPlanTab, studyLaneNodes, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
 run(fakeWindow)
 
 if (!captured) throw new Error('client.js never called window.__ModuleLoader__.load')
@@ -276,6 +276,60 @@ try {
   'switching to a course selects the original course folder and clears the parent target')
 } finally {
   ReactStub.useState = normalState
+}
+
+const createStudyState = []
+let createStudyHook = 0
+let createdStudyPayload
+let legacyStudyHost = true
+try {
+  ReactStub.useState = (initial) => {
+    const index = createStudyHook++
+    if (!(index in createStudyState)) createStudyState[index] = typeof initial === 'function' ? initial() : initial
+    return [createStudyState[index], (value) => {
+      createStudyState[index] = typeof value === 'function' ? value(createStudyState[index]) : value
+    }]
+  }
+  globalThis.document = { baseURI: 'http://preview.invalid/' }
+  globalThis.fetch = async (url, init) => {
+    if (url.pathname.endsWith('/studytask.create')) {
+      createdStudyPayload = JSON.parse(init.body)
+      if (legacyStudyHost) return Response.json({ ok: false, error: 'unknown method: studytask.create' }, { status: 404 })
+      return Response.json({ ok: true, data: { id: 'created-in-panel' } })
+    }
+    return Response.json({ ok: true, data: [] })
+  }
+  const renderStudy = () => {
+    createStudyHook = 0
+    return descendants(plugin.__internals.StudyPlanTab({ t: (key) => key, onReload() {}, onError(message) { throw new Error(message) } }))
+  }
+  const groupLayout = renderStudy().find((node) => typeof node.props.renderPlan === 'function')
+  const controls = descendants(groupLayout.props.renderPlan([], { create() {} }))
+    .find((node) => node.props.className === 'lp-study-create-actions')
+  assert(controls.children.some((node) => node.children.includes('studyGroupCreate')) &&
+    controls.children.some((node) => node.children.includes('studyTaskNew')), 'study planning shows explicit creation controls outside the empty lane')
+  controls.children.find((node) => node.children.includes('studyTaskNew')).props.onClick()
+  const creation = renderStudy()
+  const title = creation.find((node) => node.type === 'input' && node.props.autoFocus)
+  const pathField = creation.find((node) => node.type === 'input' && node.props.placeholder === 'studyNewTaskFolderHint')
+  assert(pathField.props.value === '' && !pathField.props.required, 'a new study task starts with an optional empty workspace path')
+  title.props.onChange({ target: { value: 'Independent study' } })
+  creation.find((node) => node.props.label === 'studyGrading').props.onChange('strict')
+  const submit = () => renderStudy().find((node) => node.props.id === 'lp-create-study-task').props.onSubmit({ preventDefault() {} })
+  await submit()
+  const staleHostForm = renderStudy()
+  assert(staleHostForm.some((node) => node.props.role === 'alert' && node.children.includes('studyCreateNeedsRestart')) &&
+    staleHostForm.some((node) => node.type === 'input' && node.props.value === 'Independent study'),
+    'an older host gives an actionable restart message and retains the form')
+  legacyStudyHost = false
+  await submit()
+  assert(createdStudyPayload.title === 'Independent study' && createdStudyPayload.workspacePath === '' &&
+    createdStudyPayload.grading === 'strict' && createdStudyPayload.dailyNew === 5 && createdStudyPayload.dailyReview === 10,
+  'the creation form submits the workspace choice and settings in one request')
+} finally {
+  ReactStub.useState = normalState
+  globalThis.fetch = savedFetch
+  delete globalThis.document
 }
 
 const anchored = plugin.__internals.anchoredMenuPosition(

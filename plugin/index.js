@@ -10,7 +10,7 @@
 import { DatabaseSync, backup } from 'node:sqlite'
 import z from '@deepseek-ai/schemastery'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, cpSync, writeFileSync, chmodSync, statSync, rmSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, cpSync, writeFileSync, chmodSync, statSync, rmSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative as relativePath, resolve, sep, toNamespacedPath } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,7 @@ import { createExternalStudyPermissions } from './src/host/external-study-permis
 import { createExternalStudyRequests } from './src/host/external-study-requests.mjs'
 import { createExternalStudyTools, safeStudyPath } from './src/host/external-study-tools.mjs'
 import { createStudyGroups } from './src/host/study-groups.mjs'
-import { trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
+import { WORKSPACE_ID, trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
 import { macNotificationScript, sendWindowsToast } from './src/host/system-notifications.js'
 import { createReminderQueue } from './src/host/reminder-queue.js'
 import { APPEARANCE_KEYS, BACKUP_REQUEST_LIMIT, PlannerBackupError, exportBackup, prepareBackup, validateImportedTaskGraph } from './src/host/planner-backup.js'
@@ -52,6 +52,7 @@ let runtimeConfig = { studyMode: true, studyPanel: true, studyDailyMinutes: 60 }
 
 const HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(HOME, 'life-planner')
+const STUDY_WORKSPACES_DIR = join(HOME, 'life-planner-workspaces')
 const DB_FILE = join(DATA_DIR, 'data.db')
 const LEGACY_JSON = join(DATA_DIR, 'data.json')
 const LEGACY_PLAN = join(DATA_DIR, 'plan.md')
@@ -1205,6 +1206,15 @@ function createStore({ backupOnOpen = true } = {}) {
     const row = db.prepare('SELECT * FROM study_tasks WHERE id=?').get(id)
     if (!row) throw new Error(`study task not found: ${id}`)
     return row
+  }
+
+  function studyTaskAtWorkspace(path) {
+    const exact = db.prepare('SELECT * FROM study_tasks WHERE workspace_path=?').get(path)
+    if (exact) return exact
+    const target = realpathSync(path)
+    return db.prepare('SELECT * FROM study_tasks').all().find((task) => {
+      try { return !relativePath(target, realpathSync(task.workspace_path)) } catch { return false }
+    })
   }
 
   function requireConversationStudyTask(id) {
@@ -3138,6 +3148,69 @@ function createStore({ backupOnOpen = true } = {}) {
       })
     },
 
+    createStudyTask(input) {
+      const title = String(input.title || '').trim()
+      if (!title) throw new ExternalStudyInputError('请填写学习任务名称')
+      const dailyNew = input.dailyNew ?? 5
+      const dailyReview = input.dailyReview ?? 10
+      if (![dailyNew, dailyReview].every((value) => Number.isInteger(value) && value >= 0 && value <= 200) ||
+          dailyNew + dailyReview < 1) throw new ExternalStudyInputError('每日新学和复习目标各为 0–200 项，合计至少 1 项')
+      const template = normalizeTemplate(input.template ?? 'list')
+      if (!['list', 'tree', 'bank', 'custom'].includes(template) ||
+          !['strict', 'neutral', 'lenient'].includes(input.grading ?? 'neutral')) throw new Error('学习模板或判分严格度无效')
+      const subjectId = input.subjectId || null
+      if (subjectId && !db.prepare('SELECT 1 FROM subjects WHERE id=?').get(subjectId)) throw new Error('所选科目不存在')
+      const shelfIds = input.shelfIds ?? []
+      const hasShelf = db.prepare('SELECT 1 FROM shelf_items WHERE id=?')
+      if (!Array.isArray(shelfIds) || shelfIds.some((id) => typeof id !== 'string' || !hasShelf.get(id))) {
+        throw new Error('所选书架资料不存在')
+      }
+      const chosen = String(input.workspacePath || '').trim()
+      let workspacePath = chosen
+      let created = false
+      if (chosen) {
+        if (!isAbsolute(chosen) || !existsSync(chosen) || !statSync(chosen).isDirectory()) throw new ExternalStudyInputError('请选择已存在的工作区目录')
+        workspacePath = realpathSync(chosen)
+      } else {
+        const requestId = input.requestId ?? randomUUID()
+        if (typeof requestId !== 'string' || !WORKSPACE_ID.test(requestId)) throw new Error('新建请求无效')
+        mkdirSync(STUDY_WORKSPACES_DIR, { recursive: true, mode: 0o700 })
+        workspacePath = join(realpathSync(STUDY_WORKSPACES_DIR), 'task-' + requestId)
+        if (!existsSync(workspacePath)) {
+          mkdirSync(workspacePath, { mode: 0o700 })
+          created = true
+        } else if (lstatSync(workspacePath).isSymbolicLink()) {
+          throw new ExternalStudyInputError('自动工作区已被占用，请重新打开新建窗口')
+        }
+      }
+      try {
+        return write(() => {
+          const existing = studyTaskAtWorkspace(workspacePath)
+          if (existing && !chosen && input.requestId) return this.listStudyTasks().find((task) => task.id === existing.id)
+          if (existing) throw new ExternalStudyInputError('这个目录已有关联的学习任务。请选择新的目录，或留空来创建独立工作区')
+          if (studyGroups.ownsRoot(workspacePath)) throw new ExternalStudyInputError('此目录已用于任务分组，请选择其他工作区')
+          const task = this.registerStudyTask({ title, workspacePath, template, grading: input.grading, dailyNew, dailyReview })
+          if (subjectId) this.linkStudySubject(subjectId, task.id, true)
+          if (shelfIds.length) this.setStudyTaskMaterials(task.id, shelfIds)
+          if (input.future === true) this.scheduleStudyTask(task.id, true, input.startAt)
+          return this.listStudyTasks().find((row) => row.id === task.id)
+        })
+      } catch (error) {
+        if (created) {
+          try { rmdirSync(workspacePath) } catch { /* Leave any directory that acquired content. */ }
+        }
+        throw error
+      }
+    },
+
+    bindStudySession(sessionId, workspacePath) {
+      if (!isAbsolute(workspacePath || '') || !existsSync(workspacePath)) return
+      const task = studyTaskAtWorkspace(workspacePath)
+      if (!task || task.session_id || studyGroups.member.get(task.id)) return
+      if (db.prepare('SELECT 1 FROM study_tasks WHERE session_id=?').get(sessionId)) return
+      write(() => db.prepare('UPDATE study_tasks SET session_id=? WHERE id=? AND session_id IS NULL').run(sessionId, task.id))
+    },
+
     registerStudyTask(input) {
       const title = String(input.title || '').trim()
       const workspacePath = String(input.workspacePath || '').trim()
@@ -3148,17 +3221,17 @@ function createStore({ backupOnOpen = true } = {}) {
       if (!existsSync(workspacePath)) throw new Error(`workspace not found: ${workspacePath}`)
       if (!statSync(workspacePath).isDirectory()) throw new Error('workspacePath must be a directory')
       // The plugin's own data directory is never a learning workspace.
-      const dataRoot = resolve(DATA_DIR)
-      const target = resolve(workspacePath)
-      if (target === dataRoot || target.startsWith(`${dataRoot}${sep}`)) {
+      const target = realpathSync(workspacePath)
+      const relativeToData = relativePath(realpathSync(DATA_DIR), target)
+      if (!relativeToData || (!isAbsolute(relativeToData) && relativeToData !== '..' && !relativeToData.startsWith('..' + sep))) {
         throw new Error('workspacePath must not be inside the plugin data directory')
       }
-      if (studyGroups.ownsRoot(realpathSync(workspacePath))) throw new Error('父工作区请使用学习分组工具')
+      if (studyGroups.ownsRoot(target)) throw new Error('此目录已用于任务分组，请选择其他工作区')
       // A session owns exactly one task; the workspace path is only the fallback
       // key for older rows that never recorded a session.
       const existing =
         (sessionId && db.prepare('SELECT * FROM study_tasks WHERE session_id=?').get(sessionId)) ||
-        db.prepare('SELECT * FROM study_tasks WHERE workspace_path=?').get(workspacePath)
+        studyTaskAtWorkspace(workspacePath)
       if (existing && externalStudy.isManaged(existing.id)) throw new Error('该任务由外部工作区管理')
       const stamp = nowIso()
       const template = normalizeTemplate(input.template) || (existing ? existing.template : 'list')
@@ -4605,7 +4678,7 @@ function buildTools(store) {
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args, exec) {
           const group = store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath))
-          if (!group) throw new Error('当前对话没有父学习任务')
+          if (!group) throw new Error('当前对话没有关联的任务分组')
           for (const task of group.tasks) store.externalStudy.syncTask(task.id)
           store.studyGroups.sync()
           if (args.taskIds !== undefined) {
@@ -5380,8 +5453,10 @@ export function apply(ctx, config = {}) {
             // after deletion. The study page or the conversation creates one.
             // Only the session key is written; that is the key tools read.
             store.setSessionEnabled(info.id, true)
-            if (info.cwd && store.studyGroups.ownsRoot(info.cwd)) {
-              store.studyGroups.sessionGroup(info.id, info.cwd)
+            if (isAbsolute(info.cwd) && existsSync(info.cwd)) {
+              const root = realpathSync(info.cwd)
+              if (store.studyGroups.ownsRoot(root)) store.studyGroups.sessionGroup(info.id, root)
+              else store.bindStudySession(info.id, root)
             }
           }
         } catch (error) {
@@ -5690,6 +5765,10 @@ export function apply(ctx, config = {}) {
                 writeJson(res, 200, { ok: true, data: store.registerStudyTask(body) })
                 return
               }
+              case 'studytask.create': {
+                writeJson(res, 200, { ok: true, data: store.createStudyTask(body) })
+                return
+              }
               case 'studytask.schedule': {
                 const data = store.scheduleStudyTask(body.id, body.future === true, body.startAt)
                 store.externalStudy.syncTask(body.id)
@@ -5952,7 +6031,7 @@ export function apply(ctx, config = {}) {
               writeJson(res, error.status, { ok: false, error: error.message })
               return
             }
-            if (method.startsWith('external-study.') || method.startsWith('study-group.')) {
+            if (method.startsWith('external-study.') || method.startsWith('study-group.') || method === 'studytask.create') {
               const detail = error instanceof ExternalStudyInputError ? error.message
                 : ['ENOENT', 'ENOTDIR'].includes(error?.code) ? '无法找到所选文件夹或其中的学习文件。'
                   : ['EPERM', 'EACCES'].includes(error?.code) ? '无法写入所选文件夹，请检查目录权限。' : null

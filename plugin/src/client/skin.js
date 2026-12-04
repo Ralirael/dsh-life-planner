@@ -440,6 +440,7 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-advice-copy a{color:var(--lp-workspace-accent);text-decoration:underline;}
 .lp-advice-copy hr{border:0;border-block-start:1px solid var(--lp-workspace-line);margin:10px 0;}
 .lp-page .lp-study-planner{container-type:inline-size;gap:var(--lp-layout-gap,12px);align-content:start;}
+.lp-study-create-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}
 @container (min-width: 700px){
   .lp-study-planner-grid{grid-template-columns:var(--lp-study-plan-cols,repeat(2,minmax(0,1fr)));}
 }

@@ -263,7 +263,7 @@ export function createExternalStudy(db, deps) {
 
   function prepare(input) {
     const root = validateRoot(input.path)
-    if (deps.groupAt(root)) throw new ExternalStudyInputError('请从学习任务列表选择此父学习任务。')
+    if (deps.groupAt(root)) throw new ExternalStudyInputError('请从学习任务列表选择该任务分组。')
     const onDisk = readWorkspaceSettings(root)
     const knownPath = getByPath(root)
     const known = onDisk ? getWorkspace(onDisk.id) : knownPath
@@ -293,7 +293,7 @@ export function createExternalStudy(db, deps) {
         if (share && (deps.dshOnly?.(taskId) || (!deps.groupOf?.(taskId) && !link.shared))) {
           return { root, share, taskId, taskTitle: deps.task(taskId).title, workspaceId: known.id, ...readExternalRules(root) }
         }
-        if (deps.dshOnly?.(taskId)) throw new ExternalStudyInputError('此课程由父学习任务管理，可显式开启独立共享。')
+        if (deps.dshOnly?.(taskId)) throw new ExternalStudyInputError('此课程由任务分组管理，可开启独立共享。')
         const registered = { root, registered: true, workspaceId: known.id, taskId }
         if (!input.refreshId) return registered
         return { ...registered, ...readExternalRules(root), needsApproval: true }
@@ -519,7 +519,7 @@ export function createExternalStudy(db, deps) {
     const link = getLink(id)
     if (!folder || !link?.active) return { id }
     assertTaskIdle(link.task_id)
-    if (deps.groupOf?.(link.task_id)) throw new ExternalStudyInputError('此课程在父学习任务中，不能单独解除外部关联。')
+    if (deps.groupOf?.(link.task_id)) throw new ExternalStudyInputError('此课程属于任务分组，请使用「交回分组管理」。')
     // Import pending changes before disconnecting. Even when unavailable, the
     // original files and already imported progress are retained.
     if (isMissing(folder.path, id)) {
