@@ -161,7 +161,7 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
   }
 
   function setManagement(id, taskId, externalManagement) {
-    if (member.get(taskId)?.group_id !== id) throw new Error('该课程不属于此父学习任务')
+    if (member.get(taskId)?.group_id !== id) throw new Error('该课程不属于此任务分组')
     if (typeof externalManagement !== 'boolean') throw new Error('请选择有效的课程管理方式')
     external.setCourseManagement(taskId, externalManagement, () =>
       db.prepare('UPDATE study_group_tasks SET dsh_only=? WHERE task_id=?').run(Number(!externalManagement), taskId))
@@ -175,7 +175,7 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     const group = requireGroup(input.groupId)
     const root = realpathSync(group.root)
     if (relative(root, group.root) || (input.path && relative(root, realpathSync(input.path)))) {
-      throw new ExternalStudyInputError('请使用父学习任务的原工作区。')
+      throw new ExternalStudyInputError('请使用任务分组的原工作区。')
     }
     const configured = readGroupSettings(root)
     if (configured && configured.id !== group.id) throw new ExternalStudyInputError('父目录已用于另一个学习分组。')

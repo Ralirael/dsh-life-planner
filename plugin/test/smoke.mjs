@@ -25,6 +25,7 @@ await mkdir(studySpace, { recursive: true })
 const { apply } = await import('../index.js')
 
 const tools = new Map()
+const events = new Map()
 const routes = []
 const injected = []
 const fakeWebServer = {
@@ -43,6 +44,10 @@ const makeChild = () => ({
   connection: fakeConnection,
 })
 const ctx = {
+  on(event, listener) {
+    events.set(event, listener)
+    return () => events.delete(event)
+  },
   effect(fn) {
     const dispose = fn()
     return typeof dispose === 'function' ? dispose : () => {}
@@ -826,6 +831,32 @@ const withSummary = await request('POST', '/life-planner/api/studytask.summary',
 assert(withSummary.json.data.summary.total === 1200, 'the summary is stored')
 const taskList = await request('GET', '/life-planner/api/study-tasks')
 assert(taskList.json.data.length >= 1, 'study tasks are listed')
+const createFromPanel = (input) => request('POST', '/life-planner/api/studytask.create', input)
+const blankRequest = {
+  requestId: '11111111-2222-4333-8444-555555555555', title: '预备学习任务',
+  template: 'tree', grading: 'strict', dailyNew: 3, dailyReview: 7,
+  subjectId: subject.json.data.id, shelfIds: [shelfUrl.json.data.id], future: true,
+}
+const blankStudy = await createFromPanel(blankRequest)
+const blankTask = blankStudy.json.data
+assert(blankStudy.status === 200 && blankTask.state === 'todo' && blankTask.template === 'tree' &&
+  blankTask.grading === 'strict' && blankTask.dailyNew === 3 && blankTask.dailyReview === 7 &&
+  blankTask.subjectId === blankRequest.subjectId && blankTask.materials[0].id === blankRequest.shelfIds[0] &&
+  readdirSync(blankTask.workspacePath).length === 0, 'study planning creates an empty workspace with all settings and its future status')
+assert((await createFromPanel(blankRequest)).json.data.id === blankTask.id, 'retrying automatic workspace creation preserves the same task')
+const attemptedOverwrite = await createFromPanel({ title: '不得覆盖', workspacePath: studySpace })
+assert(attemptedOverwrite.status === 400 && (await request('GET', '/life-planner/api/study-tasks')).json.data
+  .some((task) => task.id === registered.json.data.id && task.title === '背单词（改名）'),
+  'the panel rejects a folder belonging to an existing task without re-registering it')
+const badStart = await createFromPanel({ title: '不可保留的失败任务', future: true, startAt: new Date(Date.now() - 60000).toISOString() })
+assert(badStart.status === 400 && readdirSync(join(home, 'life-planner-workspaces')).length === 1 &&
+  !(await request('GET', '/life-planner/api/study-tasks')).json.data.some((task) => task.title === '不可保留的失败任务'),
+  'an invalid schedule rolls back the task, settings and newly made folder')
+events.get('agent/created')({ agent: { session: { id: 'attach-blank-task', preset: 'study-teach', cwd: blankTask.workspacePath } } })
+const afterBinding = (await request('GET', '/life-planner/api/study-tasks')).json.data.find((task) => task.id === blankTask.id)
+assert(afterBinding.sessionId === 'attach-blank-task' && afterBinding.grading === 'strict' &&
+  afterBinding.dailyNew === 3 && afterBinding.materials[0].id === blankRequest.shelfIds[0],
+  'opening the existing empty workspace binds the learning session without replacing panel settings')
 
 // --- only visible study conversations accumulate time -----------------------
 const beat = (sessionId, tracker, active, at) =>
