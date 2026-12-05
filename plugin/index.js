@@ -30,6 +30,7 @@ import { createReminderQueue } from './src/host/reminder-queue.js'
 import { APPEARANCE_KEYS, BACKUP_REQUEST_LIMIT, PlannerBackupError, exportBackup, prepareBackup, validateImportedTaskGraph } from './src/host/planner-backup.js'
 import { createNativeStudyAnswers } from './src/host/native-study-answers.js'
 import { createStudyActivity } from './src/host/study-activity.js'
+import { isPlanningTool } from './src/host/planning-tool-names.mjs'
 
 export const inject = ['tools']
 
@@ -237,7 +238,8 @@ const SCHEMA = `
   );
   CREATE TABLE IF NOT EXISTS session_flags (
     session_id TEXT PRIMARY KEY,
-    enabled    INTEGER NOT NULL
+    enabled    INTEGER NOT NULL,
+    planning_enabled INTEGER
   );
   CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -920,6 +922,9 @@ function createStore({ backupOnOpen = true } = {}) {
   db.exec('PRAGMA synchronous = NORMAL')
   db.exec('PRAGMA foreign_keys = ON')
   db.exec(SCHEMA)
+  if (!db.prepare('PRAGMA table_info(session_flags)').all().some((column) => column.name === 'planning_enabled')) {
+    db.exec('ALTER TABLE session_flags ADD COLUMN planning_enabled INTEGER')
+  }
   // Older databases predate updated_at; adding it in place keeps the file.
   const columns = db.prepare('PRAGMA table_info(items)').all().map((column) => column.name)
   if (!columns.includes('updated_at')) db.exec('ALTER TABLE items ADD COLUMN updated_at TEXT')
@@ -4057,19 +4062,19 @@ function createStore({ backupOnOpen = true } = {}) {
       )
       return { title: readPlan().title, updatedAt, bodyMarkdown: String(bodyMarkdown ?? '') }
     },
-    isSessionEnabled(sessionId) {
-      const row = db.prepare('SELECT enabled FROM session_flags WHERE session_id = ?').get(sessionId)
-      return Boolean(row && row.enabled === 1)
+    isSessionEnabled(sessionId, studyPreset = false) {
+      const row = db.prepare('SELECT enabled,planning_enabled FROM session_flags WHERE session_id=?').get(sessionId)
+      // Older learning presets wrote enabled automatically. Only ordinary conversations inherit that column.
+      return row?.planning_enabled == null ? !studyPreset && row?.enabled === 1 : row.planning_enabled === 1
     },
     setSessionEnabled(sessionId, enabled) {
-      write(() => {
-        if (enabled) {
-          db.prepare('INSERT OR REPLACE INTO session_flags (session_id,enabled) VALUES (?,1)').run(sessionId)
-        } else {
-          db.prepare('DELETE FROM session_flags WHERE session_id = ?').run(sessionId)
-        }
-      })
+      write(() => db.prepare(`INSERT INTO session_flags(session_id,enabled,planning_enabled) VALUES (?,?,?)
+        ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled,planning_enabled=excluded.planning_enabled`)
+        .run(sessionId, Number(enabled), Number(enabled)))
       return Boolean(enabled)
+    },
+    assertOrdinaryPlanningItem(id) {
+      if (this.isPlanTask(id)) throw new Error('学习任务请通过学习工具管理。')
     },
   }
 
@@ -4118,6 +4123,7 @@ function createStore({ backupOnOpen = true } = {}) {
     groupOf: (taskId) => studyGroups.member.get(taskId)?.group_id,
     dshOnly: (taskId) => Boolean(studyGroups.member.get(taskId)?.dsh_only),
     habits: studyPermissions.data, toolGrant: studyPermissions.toolGrant, clearPermissions: studyPermissions.forget,
+    planningGrant: studyPermissions.planningGrant,
     allowIndependentCourse: (taskId) => studyGroups.allowIndependentCourse(taskId),
     recoverNative: (task) => nativeAnswers.recoverTask(task, new Date()),
     dataDir: realpathSync(DATA_DIR),
@@ -4180,10 +4186,11 @@ function createStore({ backupOnOpen = true } = {}) {
   store.refreshStudyTaskShare = refreshStudyTaskShare
   store.externalWorkspaces = () => [...externalStudy.list(), ...studyGroups.externalList()]
     .map((folder) => ({ ...folder,
-      habitsShared: studyPermissions.enabled(folder.id, folder.path), toolsShared: Boolean(studyPermissions.toolGrant(folder.id, folder.path)) }))
+      habitsShared: studyPermissions.enabled(folder.id, folder.path), toolsShared: Boolean(studyPermissions.toolGrant(folder.id, folder.path)),
+      planningShared: Boolean(studyPermissions.planningGrant(folder.id, folder.path)) }))
   store.setExternalCapability = (id, capability, enabled) => {
     const folder = store.externalWorkspaces().find((item) => item.id === id)
-    if (enabled === true && folder && !folder.missing && ['habits', 'tools'].includes(capability)) {
+    if (enabled === true && folder && !folder.missing && ['habits', 'tools', 'planning'].includes(capability)) {
       if (folder.groupId) studyGroups.refreshSharedKit(id)
       else externalStudy.refreshTaskKit(folder.taskId)
     }
@@ -4277,8 +4284,9 @@ function buildTools(store) {
           for (const item of store.snapshot().items) {
             if (!isTaskLike(item.kind) || item.derived.archived || item.derived.done) continue
             if (item.derived.blocked) buckets.blocked.push(item)
-            if (!item.dueAt) continue
-            const day = dayKeyOf(new Date(item.dueAt))
+            const date = item.dueAt || item.startAt
+            if (!date) continue
+            const day = dayKeyOf(new Date(date))
             if (day < today) buckets.overdue.push(item)
             else if (day === today) buckets.today.push(item)
             else if (day <= soonLimit) buckets.soon.push(item)
@@ -4298,6 +4306,34 @@ function buildTools(store) {
             soon: summarize(buckets.soon),
             blocked: summarize(buckets.blocked),
           }
+        },
+      },
+    },
+    {
+      definition: {
+        name: 'planner_calendar',
+        description: 'Read the planning calendar for an inclusive local date range of up to 31 days. Defaults to today. Dates use YYYY-MM-DD. Dated tasks include completed tasks; unscheduled open tasks are listed separately.',
+        parameters: objectSchema({ from: strings, to: strings }),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute({ from = dayKeyOf(new Date()), to = from }) {
+          if (!validStudyDate(from) || !validStudyDate(to) || to < from || Date.parse(to) - Date.parse(from) > 30 * 86400000) {
+            throw new Error('Use a valid calendar date range of up to 31 days.')
+          }
+          const dated = []
+          const undated = []
+          for (const item of store.snapshot().items) {
+            if (item.derived.archived || item.derived.deleted) continue
+            const timestamp = item.dueAt || item.startAt
+            const day = timestamp ? dayKeyOf(new Date(timestamp)) : null
+            const row = { id: item.id, title: item.title, day, startAt: item.startAt || null,
+              dueAt: item.dueAt || null, location: item.location || null, status: item.derived.boardColumn,
+              priority: item.priority, tags: item.tags, note: item.note?.slice(0, 400) || '', studyManaged: item.derived.studyManaged }
+            if (day && day >= from && day <= to) dated.push(row)
+            if (!day && !item.derived.done) undated.push(row)
+          }
+          dated.sort((a, b) => a.day.localeCompare(b.day) || (a.dueAt || a.startAt).localeCompare(b.dueAt || b.startAt))
+          return { from, to, items: dated.slice(0, 200), undated: undated.slice(0, OVERVIEW_LIMIT),
+            truncated: { items: Math.max(0, dated.length - 200), undated: Math.max(0, undated.length - OVERVIEW_LIMIT) } }
         },
       },
     },
@@ -5194,7 +5230,29 @@ function buildTools(store) {
         },
       },
     },
-  ]
+  ].map((entry) => {
+    const definition = entry.definition
+    if (!isPlanningTool(definition.name)) return entry
+    const execute = definition.execute
+    return { ...entry, definition: { ...definition, async execute(args = {}, exec) {
+      const fields = {}
+      for (const [key, schema] of Object.entries(definition.parameters.properties)) {
+        if (!Object.hasOwn(args, key)) continue
+        const value = args[key]
+        const nullable = value === null && ['parentId', 'startAt', 'dueAt'].includes(key)
+        const valid = schema.type === 'array' ? Array.isArray(value) && value.every((one) => typeof one === schema.items.type)
+          : schema.type === 'integer' ? Number.isInteger(value) && value >= schema.minimum && value <= schema.maximum
+            : typeof value === schema.type && (!schema.enum || schema.enum.includes(value))
+        if (!valid && !nullable) throw new Error(`invalid ${key}`)
+        if (value && ['startAt', 'dueAt'].includes(key) && !Number.isFinite(Date.parse(value))) throw new Error(`invalid ${key}`)
+        fields[key] = value
+      }
+      for (const key of definition.parameters.required || []) if (!Object.hasOwn(fields, key)) throw new Error(`${key} is required`)
+      if (fields.id) store.assertOrdinaryPlanningItem(fields.id)
+      if (fields.parentId) store.assertOrdinaryPlanningItem(fields.parentId)
+      return execute(fields, exec)
+    } } }
+  })
 }
 
 function writeJson(res, status, body) {
@@ -5244,11 +5302,13 @@ export function apply(ctx, config = {}) {
   const store = createStore()
   const toolDefinitions = buildTools(store)
   const studyRequests = createExternalStudyRequests({
-    folders: store.externalWorkspaces, grantFor: store.studyPermissions.toolGrant, hasGrants: store.studyPermissions.hasToolGrants,
+    folders: store.externalWorkspaces, hasGrants: store.studyPermissions.hasToolGrants,
+    grantFor: (id, path, scope) => scope === 'planning' ? store.studyPermissions.planningGrant(id, path)
+      : runtimeConfig.studyMode ? store.studyPermissions.toolGrant(id, path) : undefined,
     execute: createExternalStudyTools(store, toolDefinitions, store.studyPermissions),
   })
   ctx.effect(() => () => store.close())
-  if (runtimeConfig.studyPanel && runtimeConfig.studyMode) ctx.effect(() => {
+  if (runtimeConfig.studyPanel) ctx.effect(() => {
     const timer = setInterval(() => studyRequests.sync().catch((error) =>
       console.warn('[life-planner] external study sync unavailable', error.code || error.name)), 2000)
     return () => clearInterval(timer)
@@ -5428,10 +5488,11 @@ export function apply(ctx, config = {}) {
     if (sessionId) return sessionId
     return agent && agent.id ? String(agent.id) : ''
   }
+  const studySessions = new Set()
 
   const enabledFor = (agent) => {
     const key = sessionKeyFor(agent)
-    return Boolean(key && store.isSessionEnabled(key))
+    return Boolean(key && store.isSessionEnabled(key, studyPresetAgent(agent) || (!agent?.session && studySessions.has(key))))
   }
 
   // A study-mode conversation is itself a request to manage study data, so its
@@ -5448,18 +5509,17 @@ export function apply(ctx, config = {}) {
   }
 
   for (const entry of toolDefinitions) {
-    const isStudyTool = entry.definition.name.startsWith('study_')
-    ctx.effect(() =>
-      ctx.tools.register(entry.definition, {
-        // Task tools follow the per-session switch; study-mode conversations get
-        // them automatically so registration can happen on the first turn. The
-        // plugin-level switch can retire every study tool at once.
-        when: ({ agent }) => {
-          if (isStudyTool && !runtimeConfig.studyMode) return false
-          return enabledFor(agent) || studyPresetAgent(agent)
-        },
-      }),
-    )
+    const { name, execute } = entry.definition
+    const planning = isPlanningTool(name)
+    const study = name.startsWith('study_')
+    // Keep the reset implementation available to the isolated test harness only.
+    if (!planning && !study && !DEV) continue
+    const canUse = (agent) => planning ? enabledFor(agent) : study && runtimeConfig.studyMode && studyPresetAgent(agent)
+    const definition = planning || study ? { ...entry.definition, async execute(args, exec) {
+      if (!canUse(exec?.agent)) throw new Error(planning ? '请先在此会话开启规划工具。' : '学习工具仅在启用的学习模式会话中可用。')
+      return execute(args, exec)
+    } } : entry.definition
+    ctx.effect(() => ctx.tools.register(definition, { when: ({ agent }) => canUse(agent) }))
   }
 
   // A study-mode session gets a default entry immediately, so the page shows it
@@ -5473,14 +5533,13 @@ export function apply(ctx, config = {}) {
   }
 
   const canListen = typeof ctx.on === 'function'
-  const studySessions = new Set()
-  const studySessionTracking = (id) => {
-    if (!id || !runtimeConfig.studyMode) return { studyTracking: false, studyTrackingPending: false }
+  const sessionToolState = (id) => {
+    if (!id) return { enabled: false, studyTracking: false, studyTrackingPending: false }
     const agent = ctx.get?.('agents')?.get?.(id)
     const session = agent?.session || ctx.get?.('sessions')?.get?.(id)
-    if (session) return { studyTracking: studyPresetAgent({ session }), studyTrackingPending: false }
-    const known = studySessions.has(id)
-    return { studyTracking: known, studyTrackingPending: !known }
+    const studyPreset = session ? studyPresetAgent({ session }) : studySessions.has(id)
+    return { enabled: store.isSessionEnabled(id, studyPreset), studyTracking: runtimeConfig.studyMode && studyPreset,
+      studyTrackingPending: !session && !studyPreset }
   }
   if (canListen) {
     ctx.effect(() =>
@@ -5494,8 +5553,6 @@ export function apply(ctx, config = {}) {
           if (info) {
             // No task is created here any more: an empty task kept coming back
             // after deletion. The study page or the conversation creates one.
-            // Only the session key is written; that is the key tools read.
-            store.setSessionEnabled(info.id, true)
             if (isAbsolute(info.cwd) && existsSync(info.cwd)) {
               const root = realpathSync(info.cwd)
               if (store.studyGroups.ownsRoot(root)) store.studyGroups.sessionGroup(info.id, root)
@@ -5568,7 +5625,7 @@ export function apply(ctx, config = {}) {
             }
             if (req.method === 'GET' && method === 'session') {
               const sessionId = url.searchParams.get('sessionId') || ''
-              writeJson(res, 200, { ok: true, data: { enabled: store.isSessionEnabled(sessionId), ...studySessionTracking(sessionId) } })
+              writeJson(res, 200, { ok: true, data: sessionToolState(sessionId) })
               return
             }
             if (req.method === 'GET' && method === 'ui') {
@@ -5733,7 +5790,7 @@ export function apply(ctx, config = {}) {
               }
               case 'external-study.sync': {
                 store.syncExternalStudies()
-                if (runtimeConfig.studyMode) await studyRequests.sync()
+                await studyRequests.sync()
                 writeJson(res, 200, { ok: true, data: store.externalWorkspaces() })
                 return
               }
@@ -5751,7 +5808,8 @@ export function apply(ctx, config = {}) {
               case 'session.toggle': {
                 const sessionId = String(body.sessionId || '').trim()
                 if (!sessionId) throw new Error('sessionId is required')
-                const enabled = store.setSessionEnabled(sessionId, body.enabled === true)
+                if (typeof body.enabled !== 'boolean') throw new Error('invalid session permission')
+                const enabled = store.setSessionEnabled(sessionId, body.enabled)
                 writeJson(res, 200, { ok: true, data: { enabled } })
                 return
               }
@@ -5837,7 +5895,7 @@ export function apply(ctx, config = {}) {
               }
               case 'habit.beat': {
                 const { sessionId, tracker, active, spans } = body
-                if (typeof sessionId !== 'string' || !studySessionTracking(sessionId).studyTracking) {
+                if (typeof sessionId !== 'string' || !sessionToolState(sessionId).studyTracking) {
                   writeJson(res, 403, { ok: false, error: 'study conversation required' })
                   return
                 }

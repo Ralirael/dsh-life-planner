@@ -14,8 +14,9 @@ const [action = 'status', ...args] = process.argv.slice(2)
 const day = studyDayInZone(new Date(), group.timeZone)
 
 if (action === 'status') {
-  const { habits, toolGrant, ...status } = group
-  console.log(JSON.stringify({ ...status, habitsShared: habits?.day === day, toolsShared: Boolean(toolGrant), currentDay: day, stale: day !== group.day }))
+  const { habits, toolGrant, planningGrant, ...status } = group
+  console.log(JSON.stringify({ ...status, habitsShared: habits?.day === day, toolsShared: Boolean(toolGrant),
+    planningShared: Boolean(planningGrant), currentDay: day, stale: day !== group.day }))
 } else if (action === 'habits') {
   console.log(JSON.stringify(requireHabitSummary(group, day)))
 } else if (['tools', 'call', 'result'].includes(action)) {
