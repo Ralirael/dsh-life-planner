@@ -261,8 +261,8 @@ try {
   const button = render().find((node) => node.type === 'button' && node.children.includes('studyExternalShare'))
   assert(button, 'the external workspaces tab offers a separate sharing action')
   const controls = render().filter((node) => node.type === 'button').flatMap((node) => node.children)
-  assert(controls.includes('studyExternalToolsRevoke') && controls.includes('studyExternalHabitsShare'),
-    'the external workspace UI allows revoking tools and granting habits independently')
+  assert(controls.includes('studyExternalToolsRevoke') && controls.includes('studyExternalHabitsShare') &&
+    controls.includes('studyExternalPlanningShare'), 'the UI offers separate study, planning and habit permissions')
   const child = render().find((node) => node.props.key === 'course-workspace')
   const childLabels = descendants(child).flatMap((node) => node.children).filter((value) => typeof value === 'string')
   assert(childLabels.some((label) => label.includes('studyGroupSharedCourse · Parent') &&

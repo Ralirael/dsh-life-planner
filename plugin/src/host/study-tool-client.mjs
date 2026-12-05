@@ -3,9 +3,10 @@ import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { entry, KIT, STUDY_TOOL_RESULT_AGE_MS, TOOL_REQUESTS, WORKSPACE_ID, writeLocalFile } from './study-workspace-protocol.mjs'
+import { isPlanningTool } from './planning-tool-names.mjs'
 
 export async function studyToolClient(root, settings, command, params) {
-  if (!settings.toolGrant) throw new Error('Enable study tools for this workspace in DSH first.')
+  if (!settings.toolGrant && !settings.planningGrant) throw new Error('Enable study or planning tools for this workspace in DSH first.')
   const names = [KIT, TOOL_REQUESTS]
   const queue = join(root, ...names)
   mkdirSync(queue, { recursive: true })
@@ -16,7 +17,10 @@ export async function studyToolClient(root, settings, command, params) {
     return result(id, true)
   }
   const name = command === 'tools' ? 'tools' : params[0]
-  if (!name || (name !== 'tools' && !/^study_[a-z_]{1,52}$/.test(name))) throw new Error('Pass a study tool name from the tools list.')
+  const planning = isPlanningTool(name)
+  if (!name || (name !== 'tools' && !planning && !/^study_[a-z_]{1,52}$/.test(name))) throw new Error('Pass a study tool name or planning tool name from the tools list.')
+  const grant = name === 'tools' ? settings.planningGrant || settings.toolGrant : planning ? settings.planningGrant : settings.toolGrant
+  if (!grant) throw new Error(`Enable ${planning ? 'planning' : 'study'} tools for this workspace in DSH first.`)
   const input = params[1]
   let args = {}
   if (input === '-') {
@@ -33,7 +37,7 @@ export async function studyToolClient(root, settings, command, params) {
   if (!args || Array.isArray(args) || typeof args !== 'object') throw new Error('Tool arguments must be a JSON object.')
   const id = randomUUID()
   writeLocalFile(join(queue, id + '.request.json'), JSON.stringify({
-    id, name, args, grant: settings.toolGrant, createdAt: new Date().toISOString(),
+    id, name, args, grant, createdAt: new Date().toISOString(),
   }))
   const end = Date.now() + 8000
   do {
@@ -50,8 +54,8 @@ export async function studyToolClient(root, settings, command, params) {
         return { id, ok: false, error: 'This result has expired. Check the study data before retrying a write.' }
       }
       const next = JSON.parse(readFileSync(file, 'utf8'))
-      if (next.grant !== settings.toolGrant) throw new Error('This result belongs to a previous authorization.')
-      const { grant, ...response } = next
+      if (!next.grant || (next.grant !== settings.toolGrant && next.grant !== settings.planningGrant)) throw new Error('This result belongs to a previous authorization.')
+      const { grant: savedGrant, ...response } = next
       return response
     }
     const processing = entry(root, [...names, id + '.processing.json'])

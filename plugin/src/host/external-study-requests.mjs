@@ -18,10 +18,9 @@ export function createExternalStudyRequests({ folders, grantFor, hasGrants, exec
 
   async function processRequests() {
     for (const folder of folders()) {
-      const grant = !folder.missing && grantFor(folder.id, folder.path)
-      if (!grant) continue
+      if (folder.missing) continue
       try {
-        if (!isAuthorized(folder, grant)) continue
+        if (!scopesFor(folder).size) continue
         const queue = entry(folder.path, [KIT, TOOL_REQUESTS], 'directory')
         if (!queue) continue
         const pending = []
@@ -38,8 +37,7 @@ export function createExternalStudyRequests({ folders, grantFor, hasGrants, exec
         }
         pending.sort((a, b) => a.writtenAt - b.writtenAt || a.id.localeCompare(b.id))
         for (const { file, id } of pending.slice(0, 12)) {
-          if (!isAuthorized(folder, grant)) break
-          await processOne(folder, queue, file, id, grant)
+          await processOne(folder, queue, file, id)
         }
       } catch (error) {
         console.warn('[life-planner] external study requests unavailable', error.code || error.name)
@@ -47,15 +45,19 @@ export function createExternalStudyRequests({ folders, grantFor, hasGrants, exec
     }
   }
 
-  function isAuthorized(folder, grant) {
-    if (grantFor(folder.id, folder.path) !== grant) return false
+  function scopesFor(folder) {
     const config = folder.groupId ? readGroupSettings(folder.path) : readWorkspaceSettings(folder.path)
     const root = folder.groupId ? config?.root : config?.activeRoot
-    return config?.active && config.id === folder.id && config.toolGrant === grant &&
-      typeof root === 'string' && !relative(folder.path, root)
+    const scopes = new Map()
+    if (!config?.active || config.id !== folder.id || typeof root !== 'string' || relative(folder.path, root)) return scopes
+    for (const [scope, key] of [['tools', 'toolGrant'], ['planning', 'planningGrant']]) {
+      const grant = grantFor(folder.id, folder.path, scope)
+      if (grant && grant === config[key]) scopes.set(scope, grant)
+    }
+    return scopes
   }
 
-  async function processOne(folder, queue, file, id, grant) {
+  async function processOne(folder, queue, file, id) {
     const working = join(queue, id + '.processing.json')
     const finished = join(queue, id + '.response.json')
     const key = [KIT, TOOL_REQUESTS]
@@ -65,16 +67,19 @@ export function createExternalStudyRequests({ folders, grantFor, hasGrants, exec
     }
     renameSync(file, working)
     let finalized = false
+    let scope, grant
     try {
       if (statSync(working).size > maxInput) throw new Error('The study request is too large.')
       const request = JSON.parse(readFileSync(working, 'utf8'))
-      if (request.grant !== grant || request.id !== id) {
+      const scopes = scopesFor(folder)
+      for (const [kind, key] of scopes) if (request.grant === key) { scope = kind; grant = key; break }
+      if (!scope || request.id !== id) {
         finalized = true
         return
       }
       const at = Date.parse(request.createdAt)
       if (!Number.isFinite(at) || at > Date.now() + 30000 || Date.now() - at > maxAge) throw new Error('This request has expired.')
-      const data = await execute(folder, request.name, request.args)
+      const data = await execute(folder, request.name, request.args, scope, scopes)
       publish({ data, ok: true })
       finalized = true
     } catch (error) {
@@ -84,10 +89,10 @@ export function createExternalStudyRequests({ folders, grantFor, hasGrants, exec
       if (finalized && entry(folder.path, [...key, id + '.processing.json'])) unlinkSync(working)
     }
     function publish(body) {
-      if (!isAuthorized(folder, grant)) return
+      if (!scope || scopesFor(folder).get(scope) !== grant) return
       const result = JSON.stringify({ id, grant, ...body })
       if (Buffer.byteLength(result) > maxOutput) throw new Error('The result is too large. Request less data or use a destination file when available.')
-      writeLocalFile(join(queue, id + '.receipt.json'), '{}\n')
+      writeLocalFile(join(queue, id + '.receipt.json'), JSON.stringify({ grant }) + '\n')
       writeLocalFile(finished, result)
     }
   }

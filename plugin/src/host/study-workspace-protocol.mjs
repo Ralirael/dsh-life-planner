@@ -9,13 +9,20 @@ export const TOOL_REQUESTS = 'tool-requests'
 export const TOOL_FILE = /^([a-f0-9-]{36})\.(request|processing|response|receipt)\.json$/
 export const STUDY_TOOL_RESULT_AGE_MS = 5 * 60_000
 
-export function clearStudyRequests(root) {
+export function clearStudyRequests(root, grant) {
   const queue = entry(root, [KIT, TOOL_REQUESTS], 'directory')
   if (!queue) return
   for (const item of readdirSync(queue, { withFileTypes: true })) {
     if (!item.isFile() || !TOOL_FILE.test(item.name)) continue
-    try { unlinkSync(join(queue, item.name)) }
-    catch (error) { if (error.code !== 'ENOENT') throw error }
+    const file = join(queue, item.name)
+    try {
+      if (grant) {
+        const stat = lstatSync(file)
+        if (!stat.isFile() || stat.size > 2 * 1024 * 1024 || JSON.parse(readFileSync(file, 'utf8'))?.grant !== grant) continue
+      }
+      unlinkSync(file)
+    }
+    catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error }
   }
 }
 

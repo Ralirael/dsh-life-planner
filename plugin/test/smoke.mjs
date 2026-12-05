@@ -21,6 +21,17 @@ process.env.LIFE_PLANNER_DEV = '1'
 // Registering a study task checks that its workspace exists.
 const studySpace = join(home, 'word-space')
 await mkdir(studySpace, { recursive: true })
+const { DatabaseSync } = await import('node:sqlite')
+const dbPath = join(home, 'life-planner', 'data.db')
+await mkdir(dirname(dbPath), { recursive: true })
+const oldSettings = new DatabaseSync(dbPath)
+oldSettings.exec(`
+  CREATE TABLE session_flags (session_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
+  INSERT INTO session_flags VALUES ('planner-test', 1), ('study-active', 1);
+  CREATE TABLE external_study_permissions (id TEXT PRIMARY KEY, path TEXT NOT NULL, habits INTEGER NOT NULL, tools TEXT);
+  INSERT INTO external_study_permissions VALUES ('legacy-bridge', 'fixture', 1, 'fixture-grant');
+`)
+oldSettings.close()
 
 const { apply } = await import('../index.js')
 
@@ -110,13 +121,20 @@ assert(macNotificationScript('学习\n提醒', '完成 \u0000今日任务') ===
   'the macOS notification preserves text while replacing control characters')
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
-const call = async (name, args) => clone(await tools.get(name).definition.execute(args || {}, {}))
+const migratedSettings = new DatabaseSync(dbPath, { readOnly: true })
+const legacyBridge = migratedSettings.prepare('SELECT habits,tools,planning FROM external_study_permissions WHERE id=?').get('legacy-bridge')
+migratedSettings.close()
+assert(legacyBridge.habits === 1 && legacyBridge.tools === 'fixture-grant' && legacyBridge.planning === null,
+  'upgrading an old database keeps its study and habit permissions without granting planning')
+const call = async (name, args) => clone(await tools.get(name).definition.execute(args || {}, { agent: name.startsWith('study_')
+  ? { session: { preset: 'study-teach' } } : { id: 'planner-test' } }))
 
 const gate = (name, sessionId) => tools.get(name).options.when({ agent: { id: sessionId } })
 
-assert(tools.size === 47, `expected 47 registered tools, got ${tools.size}`)
+assert(tools.size === 48, `expected 48 registered tools in the test harness, got ${tools.size}`)
 assert(tools.has('item_add') && tools.has('planner_overview') && tools.has('study_answer'), 'key tools are registered')
 assert(gate('item_add', 'session-a') === false, 'gate is closed before the session switch is on')
+assert(gate('item_add', 'planner-test'), 'an existing ordinary conversation keeps its previous planning authorization')
 
 const added = await call('item_add', { kind: 'task', title: '写周报' })
 assert(added.kind === 'task' && added.derived.done === false, 'item_add creates an open task')
@@ -227,6 +245,18 @@ const toggled = await request('POST', '/life-planner/api/session.toggle', { sess
 assert(toggled.json.data.enabled === true, 'route turns the per-session switch on')
 assert(gate('item_add', 'session-b') === true, 'gate opens for the switched-on session only')
 assert(gate('item_add', 'session-c') === false, 'other sessions stay gated off')
+const learningAgent = { session: { id: 'study-active', preset: 'study-teach' } }
+assert(!(await request('GET', '/life-planner/api/session?sessionId=study-active')).json.data.enabled &&
+  !tools.get('planner_calendar').options.when({ agent: learningAgent }) && tools.get('study_overview').options.when({ agent: learningAgent }),
+  'a legacy automatically enabled study session has study tools but no planning permission')
+assert(!gate('study_overview', 'session-b') && !gate('planner_reset', 'session-b'), 'the planning switch exposes neither study tools nor bulk reset')
+await rejects(() => tools.get('item_add').definition.execute({ title: 'Unauthorized' }, { agent: { id: 'session-c' } }), /开启规划工具/,
+  'planning execution rechecks permission even when a tool name is already known')
+await request('POST', '/life-planner/api/session.toggle', { sessionId: 'study-active', enabled: true })
+assert(tools.get('planner_calendar').options.when({ agent: learningAgent }), 'learning sessions can explicitly enable the same planner tools')
+await request('POST', '/life-planner/api/session.toggle', { sessionId: 'study-active', enabled: false })
+assert(!tools.get('planner_calendar').options.when({ agent: learningAgent }) && tools.get('study_overview').options.when({ agent: learningAgent }),
+  'switching planning off leaves a preset’s learning tools available')
 
 const rejected = await request('POST', '/life-planner/api/item.add', { kind: 'task', title: '' })
 assert(rejected.status === 400 && rejected.json.ok === false, 'empty title is rejected with 400')
@@ -350,8 +380,6 @@ const cleanedDep = afterDelete.find((item) => item.id === moveA.json.data.id)
 assert(!cleanedDep.dependsOn.includes(parentTask.json.data.id), 'references to the deleted row are removed')
 
 const { existsSync, statSync } = await import('node:fs')
-const { DatabaseSync } = await import('node:sqlite')
-const dbPath = join(home, 'life-planner', 'data.db')
 assert(existsSync(dbPath) && statSync(dbPath).size > 0, 'SQLite database file exists')
 const db = new DatabaseSync(dbPath)
 const rowCount = db.prepare('SELECT COUNT(*) AS n FROM items').get().n
@@ -1984,7 +2012,7 @@ assert(migrated.id === course.id && migrated.workspacePath === join(groupRoot, '
   await readFixtureFile(join(migrated.workspacePath, 'handout.txt'), 'utf8') === 'Preserve the course handout' &&
   existsSync(join(courseRoot, 'handout.txt')) && existsSync(join(groupRoot, 'AGENTS.md')),
   'group migration copies complete course content and keeps the same task and backup')
-const parentExec = { agent: { session: { id: 'parent-group' } } }
+const parentExec = { agent: { session: { id: 'parent-group', preset: 'study-teach' } } }
 const boundGroup = await tools.get('study_group_status').definition.execute({ workspacePath: groupRoot }, parentExec)
 assert(boundGroup.group.id === parent.id && boundGroup.group.sessionId === 'parent-group',
   'an existing learning preset session can bind a parent folder')
@@ -2049,7 +2077,7 @@ assert(!selectedByAgent.doneToday && selectedByAgent.selectedTaskIds[0] === cour
   (await get('study-groups')).json.data.find((row) => row.id === parent.id).selectedTaskIds[0] === course.id,
   'the agent can choose today’s courses and the plugin reads the same selection')
 await rejects(
-  () => selectToday.execute({ workspacePath: groupRoot, taskIds: [] }, { agent: { session: { id: 'another-parent' } } }),
+  () => selectToday.execute({ workspacePath: groupRoot, taskIds: [] }, { agent: { session: { id: 'another-parent', preset: 'study-teach' } } }),
   /绑定另一条/, 'an unrelated DSH agent cannot change the parent course selection',
 )
 const preparedExternal = externalTool(workspaceMoved, ['pick', '-'], ['retained'])
@@ -2281,8 +2309,38 @@ const approvedHabits = groupExternal(['habits'])
 assert(approvedHabits.windowDays === 14 && !Object.hasOwn(approvedHabits, 'sessions') &&
   !Object.hasOwn(approvedHabits, 'hours') && !groupExternal(['status']).toolsShared,
   'habit sharing exposes an anonymized summary and leaves the broader tools disabled')
+assert((await externalPermissions(parent.id, 'planning')).status === 200, 'the owner can authorize planning for the group independently')
+const planningStatus = groupExternal(['status'])
+const planningCatalog = (await requestTool(groupRoot, groupKit, 'tools')).data.tools
+assert(planningStatus.planningShared && !planningStatus.toolsShared && !Object.hasOwn(planningStatus, 'planningGrant') &&
+  planningCatalog.length === 12 && planningCatalog.some((tool) => tool.name === 'planner_calendar') &&
+  !planningCatalog.some((tool) => tool.name.startsWith('study_') || tool.name === 'planner_reset'),
+  'planning-only discovery exposes the native planning tools without revealing a grant or study tools')
+const fixtureStart = new Date(2026, 10, 26, 14).toISOString()
+const agentPlan = await requestTool(groupRoot, groupKit, 'item_add', { title: 'External calendar fixture', startAt: fixtureStart })
+const agentCalendar = await requestTool(groupRoot, groupKit, 'planner_calendar', { from: '2026-11-26', to: '2026-11-26' })
+assert(agentPlan.ok && agentCalendar.data.items.some((item) => item.id === agentPlan.data.id && item.day === '2026-11-26'),
+  'the external planner can create a start-only task and read it by calendar date')
+assert((await call('planner_calendar', { from: '2026-11-26' })).items.some((item) => item.id === agentPlan.data.id),
+  'native chat and external workspace read the same calendar')
+const protectedMirror = await requestTool(groupRoot, groupKit, 'item_update', { id: migrated.itemId, title: 'Wrong tool for course' })
+assert(!protectedMirror.ok && /学习工具/.test(protectedMirror.error), 'planning permission does not allow changing a study-managed task')
+assert((await requestTool(groupRoot, groupKit, 'item_update', { id: agentPlan.data.id, title: 'Edited by external planner' })).ok &&
+  (await get('snapshot')).json.data.items.some((item) => item.id === agentPlan.data.id && item.title === 'Edited by external planner'),
+  'external planning changes are visible in the ordinary planner')
 assert((await externalPermissions(parent.id, 'tools')).status === 200, 'the owner can authorize the full DSH study tools')
 const catalog = (await requestTool(groupRoot, groupKit, 'tools')).data.tools
+assert(catalog.some((tool) => tool.name === 'planner_calendar') && catalog.some((tool) => tool.name === 'study_overview'),
+  'an external workspace with both grants sees both scoped tool lists')
+await externalPermissions(parent.id, 'planning', false)
+assert(!(await requestTool(groupRoot, groupKit, 'tools')).data.tools.some((tool) => tool.name === 'planner_calendar') &&
+  (await requestTool(groupRoot, groupKit, 'study_group_status', {})).ok &&
+  !groupExternal(['result', agentCalendar.id]).ok,
+  'revoking external planning removes its tools and pending results while leaving study authorization active')
+const scopedOverview = (await requestTool(groupRoot, groupKit, 'study_overview', {})).data
+assert(scopedOverview.mistakes.some((mistake) => mistake.id === groupedMistake.json.data.id) &&
+  !scopedOverview.mistakes.some((mistake) => mistake.id === citedMistake.id),
+  'the external study overview shows this group’s mistakes without leaking unrelated courses')
 assert([...tools.keys()].filter((name) => name.startsWith('study_')).every((name) => catalog.some((tool) => tool.name === name)),
   'the external discovery list provides an interface or equivalent for every native study tool')
 assert(catalog.every((tool) => tool.parameters?.type === 'object') &&
@@ -2401,7 +2459,7 @@ assert(runExternalNode(process.execPath, [groupKit, 'status'], { cwd: groupRoot,
 
 const sharedRoot = join(home, 'Shared in place')
 await mkdir(sharedRoot)
-const standaloneExec = { agent: { session: { id: 'shared-native-session', cwd: sharedRoot } } }
+const standaloneExec = { agent: { session: { id: 'shared-native-session', cwd: sharedRoot, preset: 'study-teach' } } }
 const standalone = await tools.get('study_register_task').definition.execute({
   title: 'Existing course', workspacePath: sharedRoot, template: 'list', dailyNew: 2, dailyReview: 0,
 }, standaloneExec)
@@ -2412,12 +2470,20 @@ assert(shareInPlace.status === 200 && shareInPlace.json.data.taskId === standalo
   'an existing DSH task is shared in place: ' + (shareInPlace.json.error || ''))
 const standaloneArgs = { workspacePath: sharedRoot, taskId: standalone.id }
 await rejects(() => courseTool.execute({ ...standaloneArgs, operation: 'acquire' },
-  { agent: { session: { id: 'other-native-session', cwd: sharedRoot } } }), /原有的学习工作区/,
+  { agent: { session: { id: 'other-native-session', cwd: sharedRoot, preset: 'study-teach' } } }), /原有的学习工作区/,
   'an unrelated DSH conversation cannot access the standalone course')
 const standaloneLease = (await courseTool.execute({ ...standaloneArgs, operation: 'acquire' }, standaloneExec)).holder
 const standaloneKit = join(sharedRoot, '.dsh-study', 'study.mjs')
 assert((await externalPermissions(shareInPlace.json.data.id, 'tools')).status === 200,
   'the standalone workspace can be authorized without enabling habit sharing')
+assert((await externalPermissions(shareInPlace.json.data.id, 'planning')).status === 200 &&
+  (await requestTool(sharedRoot, standaloneKit, 'planner_calendar', { from: '2026-11-26' })).ok,
+  'standalone shared workspaces can read the same calendar under a separate grant')
+await externalPermissions(shareInPlace.json.data.id, 'tools', false)
+assert((await requestTool(sharedRoot, standaloneKit, 'planner_calendar', {})).ok,
+  'revoking study tools does not revoke standalone planning access')
+await externalPermissions(shareInPlace.json.data.id, 'tools')
+await externalPermissions(shareInPlace.json.data.id, 'planning', false)
 assert(!(await requestTool(sharedRoot, standaloneKit, 'study_habits', {})).ok, 'granting broader tools alone does not expose habits')
 await writeExternalFile(join(sharedRoot, 'lesson.txt'), 'Isolated resource')
 const shelfFromAgent = await requestTool(sharedRoot, standaloneKit, 'study_shelf_add', { kind: 'file', path: 'lesson.txt', title: 'External test resource' })

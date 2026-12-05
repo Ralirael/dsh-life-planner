@@ -20,6 +20,7 @@ const kitFiles = {
   'study-knowledge.mjs': './study-knowledge.mjs',
   'study-workspace-protocol.mjs': './study-workspace-protocol.mjs',
   'study-tool-client.mjs': './study-tool-client.mjs',
+  'planning-tool-names.mjs': './planning-tool-names.mjs',
 }
 const templateKinds = new Set(['list', 'tree', 'bank'])
 const canRead = 1024 * 1024
@@ -86,6 +87,7 @@ export function installGroupKit(root, changes, content) {
     [script, readFileSync(new URL('./study-group-agent.mjs', import.meta.url), 'utf8')],
     [protocol, readFileSync(new URL(kitFiles[protocol[1]], import.meta.url), 'utf8')],
     [[KIT, 'study-tool-client.mjs'], readFileSync(new URL(kitFiles['study-tool-client.mjs'], import.meta.url), 'utf8')],
+    [[KIT, 'planning-tool-names.mjs'], readFileSync(new URL(kitFiles['planning-tool-names.mjs'], import.meta.url), 'utf8')],
     ...(!fileText(root, ignored) ? [[ignored, '*\n']] : []),
     ...changes.map((change) => [[change.name], change.next]),
     [snapshot, content],
@@ -332,6 +334,7 @@ export function createExternalStudy(db, deps) {
       week: deps.week(),
       habits: enabled && !deps.dshOnly?.(task.id) ? deps.habits(workspace.id, workspace.path, at) : undefined,
       toolGrant: enabled && !deps.dshOnly?.(task.id) ? deps.toolGrant(workspace.id, workspace.path) : undefined,
+      planningGrant: enabled && !deps.dshOnly?.(task.id) ? deps.planningGrant(workspace.id, workspace.path) : undefined,
       shelf: db.prepare('SELECT s.id,s.title,s.kind,s.path FROM study_task_materials m JOIN shelf_items s ON s.id=m.shelf_id WHERE m.task_id=? LIMIT 100').all(task.id),
     }
   }
@@ -403,7 +406,7 @@ export function createExternalStudy(db, deps) {
     let frozen = false
     try {
       if (moving && old) {
-        writeLocalFile(configPath, JSON.stringify({ ...old, active: false, habits: undefined, toolGrant: undefined }, null, 2) + '\n')
+        writeLocalFile(configPath, JSON.stringify({ ...old, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined }, null, 2) + '\n')
         frozen = true
         waitForKnowledgeWriter(source)
       }
@@ -563,7 +566,7 @@ export function createExternalStudy(db, deps) {
     const before = fileText(folder.path, configPath, 512 * 1024)
     const config = JSON.parse(before)
     writeIfChanged(folder.path, configPath,
-      JSON.stringify({ ...config, active: false, habits: undefined, toolGrant: undefined }, null, 2) + '\n', 512 * 1024)
+      JSON.stringify({ ...config, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined }, null, 2) + '\n', 512 * 1024)
     try {
       waitForKnowledgeWriter(folder.path)
       let synced
@@ -593,7 +596,7 @@ export function createExternalStudy(db, deps) {
         const before = fileText(folder.path, [KIT, filename], 512 * 1024)
         const config = JSON.parse(before)
         if (config?.id !== folder.id) throw new ExternalStudyInputError('有学习工作区的关联已变化，请重新核对后再清空。')
-        const next = { ...config, active: false, habits: undefined, toolGrant: undefined }
+        const next = { ...config, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined }
         if (folder.groupId) next.share = null
         const file = join(folder.path, KIT, filename)
         writeLocalFile(file, JSON.stringify(next, null, 2) + '\n')

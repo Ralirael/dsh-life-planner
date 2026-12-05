@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { KIT, entry } from './study-workspace-protocol.mjs'
+import { isPlanningTool } from './planning-tool-names.mjs'
 
 const sharedTools = new Set([
   'study_overview', 'study_add_subject', 'study_update_subject', 'study_add_topic', 'study_set_mastery',
@@ -98,15 +99,30 @@ export function createExternalStudyTools(store, definitions, permission) {
     return { name, description: substitutes[name] || original.description, parameters }
   })
 
-  return async function execute(folder, name, args) {
+  const planningCatalog = definitions.filter(({ definition }) => isPlanningTool(definition.name))
+    .map(({ definition: { name, description, parameters } }) => ({ name, description, parameters }))
+
+  return async function execute(folder, name, args, scope, scopes) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be a JSON object.')
-    if (name === 'tools') return { tools: catalog }
+    if (name === 'tools') return { tools: [...(scopes.has('tools') ? catalog : []), ...(scopes.has('planning') ? planningCatalog : [])] }
+    if (isPlanningTool(name)) {
+      if (scope !== 'planning') throw new Error('Authorize planning tools for this workspace in DSH first.')
+      return definitionsByName.get(name).execute(args)
+    }
+    if (scope !== 'tools') throw new Error('This operation is outside the planning authorization.')
     if (name === 'study_habits') {
       const summary = permission.data(folder.id, folder.path, new Date())
       if (!summary) throw new Error('Enable habit summary sharing for this workspace first.')
       return summary
     }
     if (sharedTools.has(name)) {
+      if (name === 'study_overview') {
+        const overview = await definitionsByName.get(name).execute(args)
+        const allowed = new Set(folder.groupId ? store.studyGroups.status(folder.groupId).tasks.map((task) => task.id) : [folder.taskId])
+        const mistakes = new Set(store.mistakeList().filter((mistake) => allowed.has(mistake.taskId)).map((mistake) => mistake.id))
+        return { ...overview, subjects: overview.subjects.map((subject) => ({ ...subject, taskIds: subject.taskIds.filter((id) => allowed.has(id)) })),
+          mistakes: overview.mistakes.filter((mistake) => mistakes.has(mistake.id)) }
+      }
       if (name === 'study_shelf_add') {
         const argsPath = String(args.path || '')
         if (args.kind === 'url') {

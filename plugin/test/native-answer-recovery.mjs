@@ -50,10 +50,11 @@ if (phase === 'planner-failure') {
 const tools = new Map()
 const { apply } = await import('../index.js')
 apply({
-  effect: (fn) => fn(), get: () => undefined, on: () => undefined, inject: () => undefined,
+  effect: (fn) => fn(), get: (key) => key === 'agentPresets' ? { presetForSession: (session) => session.preset } : undefined,
+  on: () => undefined, inject: () => undefined,
   tools: { register: (tool) => tools.set(tool.name, tool) },
 }, {})
-const call = (tool, args) => tools.get(tool).execute(args, {})
+const call = (tool, args) => tools.get(tool).execute(args, { agent: { session: { preset: 'study-teach' } } })
 const data = new DatabaseSync(planner)
 const score = (item) => {
   const db = new DatabaseSync(book, { readOnly: true })

@@ -205,6 +205,10 @@ const DICTS = {
     studyExternalToolsRevoke: '撤销学习工具',
     studyExternalToolsShared: '已授权学习工具',
     studyExternalToolsConfirm: '允许此工作区的 Agent 使用 DSH 学习工具？课程操作限于已共享课程。此授权也允许访问和修改全局书架、科目及周时间表。习惯摘要另行授权。',
+    studyExternalPlanningShare: '授权规划工具',
+    studyExternalPlanningRevoke: '撤销规划工具',
+    studyExternalPlanningShared: '已授权规划工具',
+    studyExternalPlanningConfirm: '允许此工作区的 Agent 查看 DSH 的全局规划日历，并编辑普通任务和规划书？学习工具与习惯摘要仍使用各自的授权。',
     studyExternalDetachConfirm: '解除这个文件夹的关联？学习任务、已同步进度和文件都会保留。',
     studyExternalWaiting: '等待首条记录',
     studyExternalAgentPending: '等待 Agent 接手',
@@ -517,8 +521,9 @@ const DICTS = {
     switchLabel: '计划',
     stateOn: '开',
     stateOff: '关',
-    switchTipOn: '本会话可以使用计划工具，点击关闭',
-    switchTipOff: '本会话不能使用计划工具，点击开启',
+    switchTipOn: '本会话可查看规划日历并编辑普通任务和规划书，点击关闭',
+    switchTipOff: '点击授权本会话查看规划日历并编辑普通任务和规划书',
+    switchSaveError: '规划权限更新失败，请重试',
     today: '今天',
     unscheduled: '长期任务',
     settings: '设置',
@@ -755,6 +760,10 @@ const DICTS = {
     studyExternalToolsRevoke: 'Revoke study tools',
     studyExternalToolsShared: 'Study tools authorized',
     studyExternalToolsConfirm: 'Allow agents in this workspace to use DSH study tools? Course tools only affect shared courses. This also grants access to edit the shared bookshelf, subjects, and weekly schedule. Habit summaries require separate authorization.',
+    studyExternalPlanningShare: 'Authorize planning tools',
+    studyExternalPlanningRevoke: 'Revoke planning tools',
+    studyExternalPlanningShared: 'Planning tools authorized',
+    studyExternalPlanningConfirm: 'Allow agents in this workspace to read the DSH planning calendar and edit ordinary tasks and the plan document? Study tools and habit summaries have separate permissions.',
     studyExternalDetachConfirm: 'Disconnect this folder? The task, synced history, and files will be kept.',
     studyExternalWaiting: 'Waiting for first sync',
     studyExternalAgentPending: 'Waiting for an agent',
@@ -1067,8 +1076,9 @@ const DICTS = {
     switchLabel: 'Planner',
     stateOn: 'On',
     stateOff: 'Off',
-    switchTipOn: 'Planner tools are available in this chat; click to turn off',
-    switchTipOff: 'Planner tools are unavailable in this chat; click to turn on',
+    switchTipOn: 'This chat can read the planning calendar and edit ordinary tasks and the plan document. Click to turn off.',
+    switchTipOff: 'Allow this chat to read the planning calendar and edit ordinary tasks and the plan document.',
+    switchSaveError: 'Could not update planning permissions. Try again.',
     today: 'Today',
     unscheduled: 'Long-term',
     settings: 'Settings',
@@ -7306,7 +7316,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.47`,
+      title: `${t('settings')} · v0.9.48`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -8005,27 +8015,45 @@ function SessionSwitch(props) {
   const t = props.t;
   const sessionId = props.sessionId;
   const [enabled, setEnabled] = React.useState(false);
+  const [loadedSession, setLoadedSession] = React.useState('');
+  const [saving, setSaving] = React.useState(false);
+  const [saveFailed, setSaveFailed] = React.useState(false);
   const [trackedSession, setTrackedSession] = React.useState('');
   const button = React.useRef(null);
+  const revision = React.useRef(0);
+  const changing = React.useRef(false);
 
   React.useEffect(() => {
+    setLoadedSession('');
+    setSaving(false);
+    setSaveFailed(false);
+    changing.current = false;
+    revision.current++;
     if (!sessionId) return undefined;
     let alive = true;
     let timer;
     let remaining = 12;
     const recheck = () => { if (alive && remaining-- > 0) timer = setTimeout(read, 3000); };
-    const read = () => api('session?sessionId=' + encodeURIComponent(sessionId), undefined, { timeout: 5000, retries: 0 })
-      .then((data) => {
-        if (alive) {
-          setEnabled(Boolean(data.enabled));
-          setTrackedSession(data.studyTracking ? sessionId : '');
-          if (data.studyTrackingPending) recheck();
-        }
-      })
-      .catch(recheck);
+    const read = () => {
+      const version = revision.current;
+      const updateSwitch = !changing.current;
+      return api('session?sessionId=' + encodeURIComponent(sessionId), undefined, { timeout: 5000, retries: 0 })
+        .then((data) => {
+          if (alive) {
+            if (updateSwitch && version === revision.current) {
+              setEnabled(Boolean(data.enabled));
+              setLoadedSession(sessionId);
+            }
+            setTrackedSession(data.studyTracking ? sessionId : '');
+            if (data.studyTrackingPending) recheck();
+          }
+        })
+        .catch(recheck);
+    };
     read();
     return () => {
       alive = false;
+      revision.current++;
       clearTimeout(timer);
     };
   }, [sessionId]);
@@ -8036,10 +8064,28 @@ function SessionSwitch(props) {
   }, [sessionId, trackedSession]);
 
   const flip = () => {
+    if (loadedSession !== sessionId || changing.current) return;
     const next = !enabled;
-    setEnabled(next);
-    api('session.toggle', { sessionId, enabled: next }).catch(() => setEnabled(!next));
+    const version = ++revision.current;
+    const current = () => version === revision.current;
+    changing.current = true;
+    setSaving(true);
+    setSaveFailed(false);
+    api('session.toggle', { sessionId, enabled: next })
+      .then((data) => { if (current()) setEnabled(Boolean(data.enabled)); })
+      .catch(async () => {
+        if (!current()) return;
+        setSaveFailed(true);
+        const data = await api('session?sessionId=' + encodeURIComponent(sessionId), undefined, { fresh: true, retries: 0 }).catch(() => null);
+        if (data && current()) setEnabled(Boolean(data.enabled));
+      })
+      .finally(() => {
+        if (!current()) return;
+        changing.current = false;
+        setSaving(false);
+      });
   };
+  const on = loadedSession === sessionId && enabled;
 
   return h(
     'button',
@@ -8048,14 +8094,16 @@ function SessionSwitch(props) {
       ref: button,
       type: 'button',
       role: 'switch',
-      'aria-checked': String(enabled),
-      'data-on': String(enabled),
-      title: enabled ? t('switchTipOn') : t('switchTipOff'),
+      'aria-checked': String(on),
+      'aria-busy': String(saving),
+      'data-on': String(on),
+      disabled: !sessionId || loadedSession !== sessionId || saving,
+      title: saveFailed ? t('switchSaveError') : t(on ? 'switchTipOn' : 'switchTipOff'),
       onClick: flip,
     },
     h('span', { className: 'lp-switch-label' }, t('switchLabel')),
     h('span', { className: 'lp-switch-track' }, h('span', { className: 'lp-switch-knob' })),
-    h('span', { className: 'lp-switch-state' }, enabled ? t('stateOn') : t('stateOff')),
+    h('span', { className: 'lp-switch-state' }, on ? t('stateOn') : t('stateOff')),
   );
 }
 
@@ -8186,6 +8234,7 @@ function ExternalStudyTab({ t, onReload }) {
               folder.error && !folder.missing ? h('div', { className: 'lp-err' }, folder.error) : null,
               folder.habitsShared ? h('div', { className: 'lp-meta' }, t('studyExternalHabitsShared')) : null,
               folder.toolsShared ? h('div', { className: 'lp-meta' }, t('studyExternalToolsShared')) : null,
+              folder.planningShared ? h('div', { className: 'lp-meta' }, t('studyExternalPlanningShared')) : null,
             ),
             h('div', { className: 'lp-external-actions' },
               (!folder.missing || folder.habitsShared) && h('button', {
@@ -8196,6 +8245,10 @@ function ExternalStudyTab({ t, onReload }) {
                 className: 'lp-btn-ghost', type: 'button', disabled: busy,
                 onClick: () => togglePermission(folder, 'tools', folder.toolsShared, 'studyExternalToolsConfirm'),
               }, t(folder.toolsShared ? 'studyExternalToolsRevoke' : 'studyExternalToolsShare')),
+              (!folder.missing || folder.planningShared) && h('button', {
+                className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => togglePermission(folder, 'planning', folder.planningShared, 'studyExternalPlanningConfirm'),
+              }, t(folder.planningShared ? 'studyExternalPlanningRevoke' : 'studyExternalPlanningShare')),
               folder.missing && (folder.parentGroupId || folder.groupId) ? null : folder.missing
                 ? h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                   onClick: () => { setError(''); setForm({ folder, path: '' }); },
