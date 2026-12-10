@@ -1697,8 +1697,7 @@ function createStore({ backupOnOpen = true } = {}) {
       if (patch.taskType !== undefined) {
         next.taskType = patch.taskType ? String(patch.taskType).slice(0, 24) : undefined
       }
-      // The type is derived once at creation and then belongs to the task: a
-      // later move or rename keeps it, and an explicit patch may change it.
+      // Category belongs to the task. An explicit edit or a category drop can change it.
       if (next.kind !== item.kind) {
         // A status belongs to a kind: a container has none, a task has 'todo'.
         next.status = defaultStatus(next.kind)
@@ -1867,9 +1866,15 @@ function createStore({ backupOnOpen = true } = {}) {
       )
       return { ...item, dependsOn: next }
     },
-    move(id, parentId, beforeId) {
+    move(id, parentId, beforeId, taskType) {
       const item = getItem(id)
       if (!item) throw new Error(`item not found: ${id}`)
+      if (taskType != null && typeof taskType !== 'string') throw new Error('任务类别无效')
+      const nextType = taskType === undefined ? item.taskType : taskType?.slice(0, 24) || undefined
+      const changeType = nextType !== item.taskType
+      if (changeType && nextType !== '学习' && db.prepare('SELECT 1 FROM study_tasks WHERE item_id=?').get(id)) {
+        throw new Error('学习任务需保留在学习类别')
+      }
       const nextParent = parentId || null
       if (nextParent === id) throw new Error('不能把节点移动到它自己下面')
       if (nextParent !== item.parentId) validateParent(id, nextParent)
@@ -1882,11 +1887,14 @@ function createStore({ backupOnOpen = true } = {}) {
       siblings.splice(at, 0, id)
       write(() => {
         db.prepare('UPDATE items SET parent_id=?, ord=? WHERE id=?').run(nextParent, at, id)
+        if (changeType) {
+          db.prepare('UPDATE items SET task_type=?, updated_at=? WHERE id=?').run(nextType || null, nowIso(), id)
+        }
         siblings.forEach((siblingId, position) => {
           db.prepare('UPDATE items SET ord=? WHERE id=?').run(position, siblingId)
         })
       })
-      return { ...item, parentId: nextParent, order: at }
+      return getItem(id)
     },
     deleteItem(id) {
       const item = getItem(id)
@@ -6069,7 +6077,7 @@ export function apply(ctx, config = {}) {
               case 'item.move': {
                 writeJson(res, 200, {
                   ok: true,
-                  data: store.view(store.move(body.id, body.parentId, body.beforeId)),
+                  data: store.view(store.move(body.id, body.parentId, body.beforeId, body.taskType)),
                 })
                 return
               }

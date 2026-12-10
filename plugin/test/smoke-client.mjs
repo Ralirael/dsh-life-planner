@@ -44,7 +44,7 @@ const fakeWindow = {
 }
 
 const run = new Function('window', code.replace('__internals: {',
-  '__internals: { api, createStudyClock, queueStudyActivity, BoardView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, ExternalStudyTab, StudyPlanTab, studyLaneNodes, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
+  '__internals: { api, createStudyClock, queueStudyActivity, BoardView, CalendarView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, ExternalStudyTab, StudyPlanTab, studyLaneNodes, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
 run(fakeWindow)
 
 if (!captured) throw new Error('client.js never called window.__ModuleLoader__.load')
@@ -192,6 +192,77 @@ descendants(emptyBoard).find((node) => node.props.className === 'lp-board-create
 const emptyTree = plugin.__internals.TreeView({ t: (key) => key, items: [], onNew: () => { created++ } })
 descendants(emptyTree).find((node) => node.type === 'button' && node.children.includes('newTask')).props.onClick()
 assert(created === 2, 'the empty board and work tree both open the parent view’s task editor')
+
+const taskRows = sample.slice(0, 2).map((item, index) => ({ ...item, taskType: index ? '工作' : '生活' }))
+const { TreeView, CalendarView } = plugin.__internals
+const initialState = ReactStub.useState
+const initialRef = ReactStub.useRef
+for (const [view, rowClass] of [[TreeView, 'lp-row lp-tree-entry'], [CalendarView, 'lp-tree-row']]) {
+  const state = []
+  const refs = []
+  let stateIndex = 0
+  let refIndex = 0
+  let edited
+  let stopped = false
+  ReactStub.useState = (initial) => {
+    const index = stateIndex++
+    if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial
+    return [state[index], (value) => { state[index] = value }]
+  }
+  ReactStub.useRef = (value) => (refs[refIndex++] ??= { current: value })
+  try {
+    const moves = []
+    const render = () => {
+      stateIndex = 0
+      refIndex = 0
+      return descendants(view({ t: (key) => key, items: taskRows, taskTypes: ['其他'], draft: '',
+        selectedKey: '2026-11-10', anchor: new Date(2026, 10, 1), onEdit: (item) => { edited = item },
+        onMove: (...args) => moves.push(args) }))
+    }
+    const firstRow = (nodes) => nodes.find((node) => node.props.className === rowClass)
+    const row = firstRow(render())
+    const task = taskRows.find((item) => item.id === (row.props['data-item-id'] || row.props.key))
+    row.props.onDoubleClick({ target: { closest: () => null } })
+    assert(edited === task, `${view.name}: double-clicking the row opens the task editor`)
+    edited = undefined
+    row.props.onDoubleClick({ target: { closest: () => ({}) } })
+    assert(!edited, `${view.name}: row controls keep their own actions`)
+    descendants(row).find((node) => node.props.className === 'lp-title').props.onDoubleClick({
+      stopPropagation: () => { stopped = true },
+    })
+    assert(stopped && descendants(firstRow(render())).some((node) => node.props.className === 'lp-inline' && node.props.value === task.title),
+      `${view.name}: double-clicking the task name opens inline rename`)
+    if (view === TreeView) {
+      row.props.onDragStart(drag)
+      render().find((node) => node.props.key === 'cat:其他').props.onDrop(drag)
+      assert(JSON.stringify(moves) === JSON.stringify([[task.id, null, null, '其他']]) &&
+        !render().some((node) => node.props.key === 'cat:其他'), 'an empty category accepts a drop and disappears until the data refreshes')
+    }
+  } finally {
+    ReactStub.useState = initialState
+    ReactStub.useRef = initialRef
+  }
+}
+
+const treeMoves = []
+const treeProps = { t: (key) => key, items: taskRows, taskTypes: ['生活', '工作', '其他'],
+  onMove: (...args) => treeMoves.push(args) }
+const tree = descendants(TreeView(treeProps))
+const fromRow = tree.find((node) => node.props['data-item-id'] === 'a')
+const toRow = tree.find((node) => node.props['data-item-id'] === 'b')
+const toGroup = tree.find((node) => node.props.key === 'cat:工作')
+const treeDrop = { ...drag, clientX: 0, clientY: 5,
+  currentTarget: { getBoundingClientRect: () => ({ top: 0, left: 0, width: 200, height: 40 }) } }
+fromRow.props.onDragStart(treeDrop)
+toRow.props.onDrop(treeDrop)
+fromRow.props.onDragStart(treeDrop)
+toRow.props.onDrop({ ...treeDrop, clientX: 100 })
+fromRow.props.onDragStart(treeDrop)
+toGroup.props.onDrop(treeDrop)
+assert(JSON.stringify(treeMoves) === JSON.stringify([
+  ['a', null, 'b', '工作'], ['a', 'b', null, '工作'], ['a', null, null, '工作'],
+]), 'cross-category drops can sort, nest, or move directly to the category root')
+assert(!tree.some((node) => node.props.key === 'cat:其他'), 'empty categories stay hidden at rest')
 
 const { Modal, DialogActions, DialogDisclosure } = plugin.__internals
 const footer = ReactStub.createElement(DialogActions, null, 'Save and cancel')

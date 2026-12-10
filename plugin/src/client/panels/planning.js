@@ -332,7 +332,7 @@ function Panel(props) {
                 .catch((err) => setError(err.message));
             },
             onConfirm: askConfirm,
-            onMove: (id, parentId, beforeId) => run(api('item.move', { id, parentId, beforeId })),
+            onMove: (id, parentId, beforeId, taskType) => run(api('item.move', { id, parentId, beforeId, taskType })),
             onOutdent: (item) => {
               const parent = item.parentId ? items.find((entry) => entry.id === item.parentId) : null;
               run(api('item.move', { id: item.id, parentId: parent ? parent.parentId : null }));

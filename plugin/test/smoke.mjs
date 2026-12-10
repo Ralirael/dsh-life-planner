@@ -342,13 +342,16 @@ const parentDone = (await request('GET', '/life-planner/api/snapshot')).json.dat
 assert(parentDone.derived.blocked === false, 'completing every child unblocks the parent')
 
 // --- move with an explicit position -----------------------------------------
-const moveA = await request('POST', '/life-planner/api/item.add', { kind: 'task', title: '移动A' })
-const moveB = await request('POST', '/life-planner/api/item.add', { kind: 'task', title: '移动B' })
+const moveA = await request('POST', '/life-planner/api/item.add', { kind: 'task', title: '移动A', taskType: '工作' })
+const moveB = await request('POST', '/life-planner/api/item.add', { kind: 'task', title: '移动B', taskType: '生活', priority: 7 })
 const movedCross = await request('POST', '/life-planner/api/item.move', {
   id: moveB.json.data.id,
   parentId: null,
   beforeId: moveA.json.data.id,
+  taskType: '工作',
 })
+assert(movedCross.json.data.taskType === '工作' && movedCross.json.data.priority === 7,
+  'moving across categories changes the category and keeps priority')
 const afterMoved = (await request('GET', '/life-planner/api/snapshot')).json.data.items
   .filter((item) => !item.parentId && !item.derived.archived)
   .sort((a, b) => a.order - b.order)
@@ -361,8 +364,11 @@ assert(
 const selfMove = await request('POST', '/life-planner/api/item.move', {
   id: parentTask.json.data.id,
   parentId: subtask.json.data.id,
+  taskType: '工作',
 })
 assert(selfMove.status === 400, 'moving a node into its own subtree is rejected')
+assert(!(await request('GET', '/life-planner/api/snapshot')).json.data.items.find((item) =>
+  item.id === parentTask.json.data.id).taskType, 'a rejected move leaves the original category intact')
 
 // --- delete promotes children and clears references -------------------------
 await request('POST', '/life-planner/api/item.depends', {

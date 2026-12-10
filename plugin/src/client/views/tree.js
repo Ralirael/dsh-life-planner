@@ -163,11 +163,11 @@ function TreeView(props) {
                 'data-selected': String(selectedId === item.id),
                 onClick: () => setSelectedId(item.id),
                 onKeyDown: keyActivate(() => setSelectedId(item.id)),
-                onDoubleClick: () => props.onEdit(item),
+                onDoubleClick: (event) => openRowEditor(event, item),
               },
               h('span', { className: 'lp-prio', style: { background: toneOf(item.priority).color } }),
               h('span', { className: 'lp-ico', 'data-kind': item.kind, style: item.taskType ? { color: colorOfName(item.taskType, props.colorOverrides) } : undefined }, KIND_GLYPH[item.kind] || '○'),
-              h('span', { className: 'lp-title', title: item.title }, item.title),
+              renderName(item),
               item.dueAt
                 ? h(
                     'span',
@@ -245,6 +245,35 @@ function TreeView(props) {
     if (title && (!current || title !== current.title)) props.onRename(draft.id, title);
   };
 
+  const openRowEditor = (event, item) => {
+    if (!event.target.closest('button, input')) props.onEdit(item);
+  };
+
+  const renderName = (item) => renaming?.id === item.id
+    ? h('input', {
+        className: 'lp-inline',
+        autoFocus: true,
+        value: renaming.value,
+        'aria-label': item.title,
+        onChange: (event) => setRenaming({ id: item.id, value: event.target.value }),
+        onKeyDown: (event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            cancelled.current = true;
+            setRenaming(null);
+          }
+        },
+        onBlur: commitRename,
+      })
+    : h('span', {
+        className: 'lp-title',
+        title: item.title,
+        onDoubleClick: (event) => {
+          event.stopPropagation();
+          setRenaming({ id: item.id, value: item.title });
+        },
+      }, item.title);
+
   const zoneOf = (event, node) => {
     const rect = node.getBoundingClientRect();
     const width = Math.max(1, rect.width);
@@ -257,36 +286,57 @@ function TreeView(props) {
     return yRatio < 0.5 ? 'before' : 'after';
   };
 
-  const canDropOn = (target) => {
-    const dragged = dragRef.current;
-    if (!dragged || dragged === target.id) return false;
-    let node = target.parentId ? byId.get(target.parentId) : null;
-    while (node) {
-      if (node.id === dragged) return false;
-      node = node.parentId ? byId.get(node.parentId) : null;
-    }
-    return !descendantIds(items, dragged).has(target.id);
+  const categoryOf = (item) => {
+    let root = item;
+    while (root.parentId && byId.has(root.parentId)) root = byId.get(root.parentId);
+    return root.taskType || '';
   };
 
-  const dropOn = (event, target) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const dragged = dragRef.current || event.dataTransfer.getData('text/plain');
+  const canDropIn = (item, type, toRoot) => Boolean(item) &&
+    (!item.derived.studyTask || item.taskType === type || (!toRoot && categoryOf(item) === type));
+
+  const canDropOn = (item, target, type, zone) => {
+    if (!canDropIn(item, type, zone !== 'inside' && !target.parentId)) return false;
+    for (let node = target; node; node = byId.get(node.parentId)) {
+      if (node.id === item.id) return false;
+    }
+    return true;
+  };
+
+  const resetDrag = () => {
     dragRef.current = '';
     setDraggingId('');
     setDropHint(null);
-    if (!dragged || dragged === target.id) return;
-    if (descendantIds(items, dragged).has(target.id)) return;
+  };
+
+  const showDrop = (event, id, zone) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dropHint?.id !== id || dropHint.zone !== zone) setDropHint({ id, zone });
+  };
+
+  const leaveDrop = (event, id) => {
+    if (dropHint?.id === id && !event.currentTarget.contains(event.relatedTarget)) setDropHint(null);
+  };
+
+  const dropOn = (event, target, type) => {
+    event.stopPropagation();
+    const dragged = byId.get(dragRef.current);
     const zone = zoneOf(event, event.currentTarget);
-    const parentId = target.parentId || null;
+    if (!canDropOn(dragged, target, type, zone)) return;
+    event.preventDefault();
+    const parentId = zone === 'inside' ? target.id : target.parentId || null;
+    const nextType = parentId && categoryOf(dragged) === type ? undefined : type;
+    resetDrag();
     if (zone === 'inside') {
-      props.onMove(dragged, target.id, null);
+      props.onMove(dragged.id, parentId, null, nextType);
       return;
     }
-    const siblings = (map.get(parentId) || []).filter((item) => visible.has(item.id));
+    const siblings = (map.get(parentId) || []).filter((item) =>
+      item.id !== dragged.id && (parentId || (item.taskType || '') === type));
     const index = siblings.findIndex((item) => item.id === target.id);
-    const beforeId = zone === 'before' ? target.id : siblings[index + 1] ? siblings[index + 1].id : null;
-    props.onMove(dragged, parentId, beforeId);
+    const beforeId = zone === 'before' ? target.id : siblings[index + 1]?.id ?? null;
+    props.onMove(dragged.id, parentId, beforeId, nextType);
   };
 
   const renderCreateRow = (parentId) =>
@@ -312,8 +362,7 @@ function TreeView(props) {
       }),
     );
 
-  // The first level is the task category, not a task: every root task is
-  // grouped under its type, and an empty category simply never exists.
+  // Empty categories only appear as drop targets during a drag.
   const renderHierarchy = () => {
     const roots = (map.get(null) || []).filter((item) => visible.has(item.id));
     const byType = new Map();
@@ -322,15 +371,36 @@ function TreeView(props) {
       if (!byType.has(key)) byType.set(key, []);
       byType.get(key).push(item);
     }
-    const blocks = [...byType.entries()]
-      .sort((a, b) => (a[0] || '').localeCompare(b[0] || ''))
+    const groups = [...byType.entries()].sort(([a], [b]) => a.localeCompare(b));
+    if (draggingId) {
+      for (const type of new Set([...(props.taskTypes || []), ''])) {
+        if (!byType.has(type) && canDropIn(byId.get(draggingId), type, true)) groups.push([type, []]);
+      }
+    }
+    const blocks = groups
       .map(([type, list]) => {
         const label = type || t('untyped');
         const groupId = `cat:${type}`;
         const open = filtering || !collapsed.has(groupId);
         return h(
           'div',
-          { key: groupId, className: 'lp-group lp-workspace-card' },
+          { key: groupId, className: 'lp-group lp-workspace-card',
+            'data-drop': dropHint?.id === groupId ? 'inside' : undefined,
+            onDragOver: (event) => {
+              event.stopPropagation();
+              if (canDropIn(byId.get(dragRef.current), type, true)) showDrop(event, groupId, 'inside');
+            },
+            onDragLeave: (event) => leaveDrop(event, groupId),
+            onDrop: (event) => {
+              event.stopPropagation();
+              const dragged = byId.get(dragRef.current);
+              if (!canDropIn(dragged, type, true)) return;
+              event.preventDefault();
+              resetDrag();
+              if (!open) toggle(groupId);
+              props.onMove(dragged.id, null, null, type);
+            },
+          },
           h(
             'header',
             { className: 'lp-group-head' },
@@ -364,7 +434,9 @@ function TreeView(props) {
               '+',
             ),
           ),
-          open ? h('div', { className: 'lp-tree-group-body' }, list.map((item) => renderNode(item))) : null,
+          open && list.length > 0
+            ? h('div', { className: 'lp-tree-group-body' }, list.map((item) => renderNode(item, type)))
+            : null,
         );
       });
     const createRow = creating && creating.parentId === null ? renderCreateRow(null) : null;
@@ -372,15 +444,15 @@ function TreeView(props) {
     return h('div', null, blocks, createRow);
   };
 
-  const renderLevel = (parentId) => {
+  const renderLevel = (parentId, type) => {
     const list = (map.get(parentId) || []).filter((item) => visible.has(item.id));
-    const rows = list.map((item) => renderNode(item));
+    const rows = list.map((item) => renderNode(item, type));
     if (creating && creating.parentId === parentId) rows.push(renderCreateRow(parentId));
     if (rows.length === 0) return null;
     return h('div', { className: parentId ? 'lp-children' : undefined }, rows);
   };
 
-  const renderNode = (item) => {
+  const renderNode = (item, type) => {
     const kids = (map.get(item.id) || []).filter((child) => visible.has(child.id));
     const expanded = filtering || !collapsed.has(item.id);
     const progress = item.kind === 'task' ? null : progressOf(item);
@@ -402,6 +474,7 @@ function TreeView(props) {
           'data-item-id': item.id,
           draggable: true,
           onClick: () => setSelectedId(item.id),
+          onDoubleClick: (event) => openRowEditor(event, item),
           onKeyDown: (event) => {
             if (event.target === event.currentTarget) keyActivate(() => setSelectedId(item.id))(event);
           },
@@ -418,30 +491,14 @@ function TreeView(props) {
               setCollapsed(next);
             }
           },
-          onDragEnd: () => {
-            dragRef.current = '';
-            setDraggingId('');
-            setDropHint(null);
-          },
-          onDragEnter: (event) => {
-            if (!canDropOn(item)) return;
-            event.preventDefault();
-            event.stopPropagation();
-          },
+          onDragEnd: resetDrag,
           onDragOver: (event) => {
-            if (!canDropOn(item)) return;
-            event.preventDefault();
             event.stopPropagation();
-            event.dataTransfer.dropEffect = 'move';
             const zone = zoneOf(event, event.currentTarget);
-            if (!dropHint || dropHint.id !== item.id || dropHint.zone !== zone) {
-              setDropHint({ id: item.id, zone });
-            }
+            if (canDropOn(byId.get(dragRef.current), item, type, zone)) showDrop(event, item.id, zone);
           },
-          onDragLeave: () => {
-            if (dropHint && dropHint.id === item.id) setDropHint(null);
-          },
-          onDrop: (event) => dropOn(event, item),
+          onDragLeave: (event) => leaveDrop(event, item.id),
+          onDrop: (event) => dropOn(event, item, type),
         },
         h('div', { className: 'lp-tree-row-leading' },
           kids.length > 0
@@ -477,36 +534,8 @@ function TreeView(props) {
           }, KIND_GLYPH[item.kind] || '○'),
         ),
         h('div', { className: 'lp-tree-row-content' },
-          h('div', { className: 'lp-tree-row-name', onDoubleClick: () => props.onEdit(item) },
-            renaming?.id === item.id
-              ? h('input', {
-                  className: 'lp-inline',
-                  autoFocus: true,
-                  value: renaming.value,
-                  'aria-label': item.title,
-                  onDoubleClick: (event) => event.stopPropagation(),
-                  onChange: (event) => setRenaming({ id: item.id, value: event.target.value }),
-                  onKeyDown: (event) => {
-                    if (event.key === 'Enter') event.currentTarget.blur();
-                    if (event.key === 'Escape') {
-                      cancelled.current = true;
-                      setRenaming(null);
-                    }
-                  },
-                  onBlur: commitRename,
-                })
-              : h('span', {
-                  className: 'lp-title',
-                  title: item.title,
-                  onClick: (event) => {
-                    event.stopPropagation();
-                    setSelectedId(item.id);
-                  },
-                  onDoubleClick: (event) => {
-                    event.stopPropagation();
-                    setRenaming({ id: item.id, value: item.title });
-                  },
-                }, item.title),
+          h('div', { className: 'lp-tree-row-name' },
+            renderName(item),
             h('div', { className: 'lp-tree-row-tags' },
               item.recurrence?.freq ? h('span', { className: 'lp-meta', title: t('freqLabel') }, '⟳') : null,
               item.taskType ? h(TypeChip, {
@@ -589,8 +618,8 @@ function TreeView(props) {
             }, action.label)),
           )
         : null,
-      kids.length > 0 && expanded ? renderLevel(item.id) : null,
-      kids.length === 0 && creating && creating.parentId === item.id ? renderLevel(item.id) : null,
+      kids.length > 0 && expanded ? renderLevel(item.id, type) : null,
+      kids.length === 0 && creating && creating.parentId === item.id ? renderLevel(item.id, type) : null,
     );
   };
 
@@ -662,9 +691,7 @@ function TreeView(props) {
           if (!dragRef.current) return;
           event.preventDefault();
           const dragged = dragRef.current;
-          dragRef.current = '';
-          setDraggingId('');
-          setDropHint(null);
+          resetDrag();
           props.onMove(dragged, null, null);
         },
       },

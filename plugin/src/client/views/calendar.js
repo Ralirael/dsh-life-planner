@@ -44,7 +44,9 @@ function CalendarView(props) {
         'data-selected': String(selectedId === item.id),
         'data-overdue': String(isOverdue(item)),
         onClick: () => setSelectedId(item.id),
-        onDoubleClick: () => props.onEdit(item),
+        onDoubleClick: (event) => {
+          if (!event.target.closest('button, input')) props.onEdit(item);
+        },
       },
       h('input', {
         type: 'checkbox',
@@ -77,7 +79,6 @@ function CalendarView(props) {
             {
               className: 'lp-title',
               title: item.title,
-              onClick: (event) => event.stopPropagation(),
               onDoubleClick: (event) => {
                 event.stopPropagation();
                 setRenaming({ id: item.id, value: item.title });
