@@ -182,7 +182,10 @@ const TREE_CSS = `
 
 .lp-tree-group-body { padding: 4px; }
 .lp-tree-content .lp-tree-flat-row { margin: 2px 4px; }
-.lp-tree-flat-row > .lp-title { flex: 1; }
+.lp-tree-content .lp-group[data-drop="inside"] {
+  outline: 2px solid var(--lp-accent, var(--dsw-alias-brand-primary));
+  outline-offset: -2px;
+}
 
 .lp-tree-content .lp-children {
   margin-left: 15px;
@@ -226,6 +229,11 @@ const TREE_CSS = `
 
 .lp-page .lp-tree-workspace .lp-row .lp-title {
   font-size: max(12px, calc(var(--lp-task-fs, 20px) - 5px));
+}
+
+.lp-tree-row-name > .lp-title {
+  justify-self: start;
+  max-width: 100%;
 }
 
 .lp-tree-row-name .lp-inline {
