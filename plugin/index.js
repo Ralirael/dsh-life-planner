@@ -3699,7 +3699,7 @@ function createStore({ backupOnOpen = true } = {}) {
 
     saveDailyAdvice(day, text, region, source = 'deepseek') {
       if (storeClosed) return
-      if (text) db.prepare('UPDATE daily_tips SET text=?,source=?,region=?,created_at=? WHERE day=?')
+      if (text) db.prepare('UPDATE daily_tips SET text=?,source=?,region=?,created_at=?,model_attempted=1 WHERE day=?')
         .run(text, source, region, nowIso(), day)
       else db.prepare('UPDATE daily_tips SET region=? WHERE day=?').run(region, day)
     },

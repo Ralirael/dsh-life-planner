@@ -122,6 +122,11 @@ try {
       const saved = await client.callTool({ name: 'life_planner_advice_save', arguments: { day, text: '先处理当天最重要的一项任务。' } })
       assert.equal(JSON.parse(saved.content[0].text).saved, true)
       assert.equal((await dsh.request('tip')).data.source, 'chatgpt')
+      const adviceDb = new DatabaseSync(join(toolRoot, 'data', 'data.db'), { readOnly: true })
+      try {
+        const row = adviceDb.prepare('SELECT model_attempted FROM daily_tips WHERE day=?').get(day)
+        assert.equal(row.model_attempted, 1, 'the other host does not automatically replace requested model advice')
+      } finally { adviceDb.close() }
       const endpoint = Date.now() - 2000
       const span = { from: endpoint - 20000, to: endpoint }
       const measured = await call('habit.chatgpt', { action: 'measure', spans: [span] })
