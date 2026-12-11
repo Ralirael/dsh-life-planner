@@ -1,6 +1,46 @@
 const MAX_ATTEMPTS = 3
 const LIFETIME = 24 * 60 * 60 * 1000
 
+export const isPeriodicReminder = (rule) => ['daily', 'weekly', 'monthly'].includes(rule?.freq)
+
+// Find the latest scheduled time so a closed app only catches up once.
+export function latestPeriodicReminder(item, now) {
+  const { freq, interval, monthDay } = item.recurrence
+  const anchor = new Date(item.startAt || item.dueAt || item.createdAt)
+  if (!item.startAt && !item.dueAt) anchor.setHours(19, 30, 0, 0)
+  if (!Number.isFinite(anchor.getTime()) || anchor > now) return null
+
+  const configuredInterval = Math.trunc(Number(interval))
+  const step = Number.isSafeInteger(configuredInterval) && configuredInterval > 0 ? configuredInterval : 1
+  if (freq === 'monthly') {
+    const months = (now.getFullYear() - anchor.getFullYear()) * 12 + now.getMonth() - anchor.getMonth()
+    const date = Math.min(31, Math.max(1, Math.trunc(Number(monthDay)) || anchor.getDate()))
+    const atMonth = (offset) => {
+      const at = new Date(anchor)
+      at.setMonth(anchor.getMonth() + offset + 1, 0)
+      at.setDate(Math.min(date, at.getDate()))
+      return at
+    }
+    const offset = Math.floor(months / step) * step
+    const current = atMonth(offset)
+    const latest = current > now ? atMonth(offset - step) : current
+    return latest >= anchor ? latest.getTime() : null
+  }
+
+  // Calendar days keep the same local time across daylight-saving changes.
+  const day = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / LIFETIME
+  const period = freq === 'weekly' ? 7 * step : step
+  const offset = Math.floor((day(now) - day(anchor)) / period) * period
+  const atDay = (days) => {
+    const at = new Date(anchor)
+    at.setDate(anchor.getDate() + days)
+    return at
+  }
+  const current = atDay(offset)
+  const latest = current > now ? atDay(offset - period) : current
+  return latest >= anchor ? latest.getTime() : null
+}
+
 // Both delivery paths consult the live task. A reminder is a snapshot and
 // must never be shown after its task moves to an incompatible state.
 const ELIGIBLE = `FROM notifications n JOIN items i ON i.id=n.item_id

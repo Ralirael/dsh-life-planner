@@ -118,21 +118,18 @@ function openEntries(items) {
   return items.filter((item) => !item.derived.archived && !item.derived.done);
 }
 
+function compareBoardItems(a, b) {
+  return (a.boardOrder ?? Infinity) - (b.boardOrder ?? Infinity) ||
+    Number(isOverdue(b)) - Number(isOverdue(a)) ||
+    priorityOf(b) - priorityOf(a) ||
+    String(a.dueAt || '~').localeCompare(String(b.dueAt || '~')) ||
+    a.id.localeCompare(b.id);
+}
+
 function topTask(items) {
   let best = null;
   for (const item of openEntries(items)) {
-    if (!best) {
-      best = item;
-      continue;
-    }
-    const rank = priorityOf(item);
-    const bestRank = priorityOf(best);
-    if (rank > bestRank) best = item;
-    else if (rank === bestRank) {
-      const a = item.dueAt ? new Date(item.dueAt).getTime() : Number.MAX_SAFE_INTEGER;
-      const b = best.dueAt ? new Date(best.dueAt).getTime() : Number.MAX_SAFE_INTEGER;
-      if (a < b) best = item;
-    }
+    if (!best || (priorityOf(best) - priorityOf(item) || compareBoardItems(item, best)) < 0) best = item;
   }
   return best;
 }

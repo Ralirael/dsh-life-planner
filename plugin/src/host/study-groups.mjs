@@ -223,6 +223,7 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
       habits: group.external_share ? permissions.data(group.id, group.root, now) : undefined,
       toolGrant: group.external_share ? permissions.toolGrant(group.id, group.root) : undefined,
       planningGrant: group.external_share ? permissions.planningGrant(group.id, group.root) : undefined,
+      profileGrant: group.external_share ? permissions.profileGrant(group.id, group.root) : undefined,
       tasks: state.tasks.map((task) => ({
         id: task.id, workspaceId: task.externalWorkspaceId, title: task.title, folder: basename(task.workspacePath),
         missing: task.missing || !task.externalWorkspaceId || Boolean(relative(group.root, dirname(task.workspacePath))), scheduled: task.scheduled,
@@ -257,7 +258,7 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
       const old = activeConfig(group)
       permissions.forget(id, old ? group.root : undefined)
       if (old) writeLocalFile(join(group.root, ...groupFile),
-        JSON.stringify({ ...old, active: false, share: null, habits: undefined, toolGrant: undefined, planningGrant: undefined }, null, 2) + '\n')
+        JSON.stringify({ ...old, active: false, share: null, habits: undefined, toolGrant: undefined, planningGrant: undefined, profileGrant: undefined }, null, 2) + '\n')
     })
     shareErrors.delete(id)
     return { id }

@@ -120,14 +120,7 @@ function BoardView(props) {
     buckets[column].push(item);
   }
   for (const list of Object.values(buckets)) {
-    list.sort(
-      (a, b) =>
-        (a.boardOrder ?? Infinity) - (b.boardOrder ?? Infinity) ||
-        Number(isOverdue(b)) - Number(isOverdue(a)) ||
-        priorityOf(b) - priorityOf(a) ||
-        String(a.dueAt || '~').localeCompare(String(b.dueAt || '~')) ||
-        a.id.localeCompare(b.id),
-    );
+    list.sort(compareBoardItems);
   }
   const columns = [
     { key: 'todo', label: t('colTodo') },

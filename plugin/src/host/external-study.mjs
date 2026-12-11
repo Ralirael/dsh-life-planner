@@ -335,6 +335,7 @@ export function createExternalStudy(db, deps) {
       habits: enabled && !deps.dshOnly?.(task.id) ? deps.habits(workspace.id, workspace.path, at) : undefined,
       toolGrant: enabled && !deps.dshOnly?.(task.id) ? deps.toolGrant(workspace.id, workspace.path) : undefined,
       planningGrant: enabled && !deps.dshOnly?.(task.id) ? deps.planningGrant(workspace.id, workspace.path) : undefined,
+      profileGrant: enabled && !deps.dshOnly?.(task.id) ? deps.profileGrant(workspace.id, workspace.path) : undefined,
       shelf: db.prepare('SELECT s.id,s.title,s.kind,s.path FROM study_task_materials m JOIN shelf_items s ON s.id=m.shelf_id WHERE m.task_id=? LIMIT 100').all(task.id),
     }
   }
@@ -406,7 +407,7 @@ export function createExternalStudy(db, deps) {
     let frozen = false
     try {
       if (moving && old) {
-        writeLocalFile(configPath, JSON.stringify({ ...old, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined }, null, 2) + '\n')
+        writeLocalFile(configPath, JSON.stringify({ ...old, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined, profileGrant: undefined }, null, 2) + '\n')
         frozen = true
         waitForKnowledgeWriter(source)
       }
@@ -566,7 +567,7 @@ export function createExternalStudy(db, deps) {
     const before = fileText(folder.path, configPath, 512 * 1024)
     const config = JSON.parse(before)
     writeIfChanged(folder.path, configPath,
-      JSON.stringify({ ...config, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined }, null, 2) + '\n', 512 * 1024)
+      JSON.stringify({ ...config, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined, profileGrant: undefined }, null, 2) + '\n', 512 * 1024)
     try {
       waitForKnowledgeWriter(folder.path)
       let synced
@@ -596,7 +597,7 @@ export function createExternalStudy(db, deps) {
         const before = fileText(folder.path, [KIT, filename], 512 * 1024)
         const config = JSON.parse(before)
         if (config?.id !== folder.id) throw new ExternalStudyInputError('有学习工作区的关联已变化，请重新核对后再清空。')
-        const next = { ...config, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined }
+        const next = { ...config, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined, profileGrant: undefined }
         if (folder.groupId) next.share = null
         const file = join(folder.path, KIT, filename)
         writeLocalFile(file, JSON.stringify(next, null, 2) + '\n')

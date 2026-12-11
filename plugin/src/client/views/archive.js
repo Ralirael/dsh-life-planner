@@ -18,8 +18,6 @@ function ArchiveView(props) {
   const items = props.items.filter((item) => keep.has(item.id));
   const map = childrenMap(items);
 
-  if (items.length === 0) return h('div', { className: 'lp-empty' }, t('emptyArchive'));
-
   const toggle = (id) => {
     const next = new Set(collapsed);
     if (next.has(id)) next.delete(id);
@@ -75,5 +73,18 @@ function ArchiveView(props) {
     );
   };
 
-  return h('div', { style: { padding: '8px 12px 28px' } }, renderLevel(null));
+  return h('div', { className: 'lp-archive-content' },
+    items.length ? renderLevel(null) : h('div', { className: 'lp-empty' }, t('emptyArchive')),
+    h('section', { className: 'lp-card lp-archive-trash' },
+      h('header', { className: 'lp-trash-heading' },
+        h('h2', null, t('trashTitle')),
+        h('span', { className: 'lp-meta' }, t('trashHint'))),
+      props.trashError ? h('div', { className: 'lp-err', role: 'alert' }, props.trashError) : null,
+      props.trash?.length ? h('ul', { className: 'lp-trash-list' }, props.trash.map((item) =>
+        h('li', { key: item.id, className: 'lp-trash-row' },
+          h('span', { className: 'lp-trash-title' }, item.title),
+          h('time', { className: 'lp-meta', dateTime: item.deletedAt }, new Date(item.deletedAt).toLocaleString()),
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: props.busy,
+            'aria-label': `${t('trashUndo')} · ${item.title}`, onClick: () => props.onUndo(item.id) }, t('trashUndo'))))) :
+        !props.trashError && h('div', { className: 'lp-empty' }, t(props.trash ? 'trashEmpty' : 'loading'))));
 }

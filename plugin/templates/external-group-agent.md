@@ -9,5 +9,6 @@
 - 作答和熟练度由每门课自己的工具一次记录，DSH 会同步到原课程。当天选中的课程都达标后，分组显示完成。
 - 用户为父工作区授权学习工具后，从父目录运行 `node .dsh-study/group.mjs tools` 查看清单，使用 `call <工具名> -` 提交 JSON。课程操作传 `taskId`。收到 `pending` 时用 `result <请求ID>` 查询。由 DSH 处理目标修改、课程摘要、资料导入、周时间表和其他全局学习操作。
 - 用户为父工作区单独开启「授权规划工具」后，可从同一清单调用 `planner_calendar` 查看 DSH 规划日历，并按用户确认的范围编辑普通任务和规划书。
-- 用户也可单独授权习惯摘要。用 `node .dsh-study/group.mjs habits` 查看，外部客户端持有实际测量的时间区间时才使用 `study_report_activity`。
+- 用户也可单独授权习惯摘要。用 `node .dsh-study/group.mjs habits` 查看。学习工具已授权且有实测前台记录时，用 `study_report_activity` 上报。传实际学习课程的 `taskId` 和过去 24 小时内的 `spans`（`from`、`to` 均为毫秒时间戳），每段最多 2 小时。同一时段只归一门课程，查看每段结果和入库秒数。
+- 用户可在「学习 → 习惯 → 画像使用权限」为分组单独授权。用 `node .dsh-study/group.mjs call study_profile_read` 读取授权的画像摘要，或用 `node .dsh-study/group.mjs call study_profile_update -` 提交一条待用户审核的建议。提交 `kind`（`longTerm` 或 `recent`）、`topic`、`summary`、`observedOn`（本地日期 `YYYY-MM-DD`）、`basis`（自述 `self` 或学习观察 `observed`）与简短 `evidence`。只提交有新依据的更新，避免复制完整对话或无关个人信息。近期状态跨日保留，参考原观察日期。读取与提交分别授权。
 - 授权后可用 `node .dsh-study/group.mjs course <课程ID> run <课程目录内的脚本.mjs>` 在本地运行资料处理程序，先获取该课程的占用。

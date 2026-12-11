@@ -23,10 +23,11 @@ import { chooseStudyFolder, createExternalStudy, ExternalStudyInputError } from 
 import { createExternalStudyPermissions } from './src/host/external-study-permissions.mjs'
 import { createExternalStudyRequests } from './src/host/external-study-requests.mjs'
 import { createExternalStudyTools, safeStudyPath } from './src/host/external-study-tools.mjs'
+import { createStudyProfile, PROFILE_KINDS, StudyProfileInputError } from './src/host/study-profile.mjs'
 import { createStudyGroups } from './src/host/study-groups.mjs'
 import { WORKSPACE_ID, sourceDetails, trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
 import { macNotificationScript, sendWindowsToast } from './src/host/system-notifications.js'
-import { createReminderQueue } from './src/host/reminder-queue.js'
+import { createReminderQueue, isPeriodicReminder, latestPeriodicReminder } from './src/host/reminder-queue.js'
 import { APPEARANCE_KEYS, BACKUP_REQUEST_LIMIT, PlannerBackupError, exportBackup, prepareBackup, validateImportedTaskGraph } from './src/host/planner-backup.js'
 import { createNativeStudyAnswers } from './src/host/native-study-answers.js'
 import { createStudyActivity } from './src/host/study-activity.js'
@@ -61,37 +62,7 @@ const BACKUP_DIR = join(DATA_DIR, 'backups')
 const MAX_BACKUPS = 20
 const API_PREFIX = '/life-planner/api'
 const BACKGROUND_DIR = join(DATA_DIR, 'backgrounds')
-
-/** Next deadline for a repeating item; null when the rule is unusable. */
-function nextDue(dueAt, recurrence) {
-  if (!recurrence || !recurrence.freq) return null
-  const base = dueAt ? new Date(dueAt) : new Date()
-  if (!Number.isFinite(base.getTime())) return null
-  const step = Math.max(1, Math.trunc(Number(recurrence.interval)) || 1)
-  if (recurrence.freq === 'daily') base.setDate(base.getDate() + step)
-  else if (recurrence.freq === 'weekly') base.setDate(base.getDate() + 7 * step)
-  else if (recurrence.freq === 'monthly') {
-    const day = Math.max(1, Math.min(31, Number(recurrence.monthDay) || base.getDate()))
-    base.setDate(1)
-    base.setMonth(base.getMonth() + step)
-    const end = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate()
-    base.setDate(Math.min(day, end))
-  }
-  else return null
-  return Number.isFinite(base.getTime()) ? base.toISOString() : null
-}
-
-function nextTaskStart(item, nextDeadline) {
-  if (!item.startAt) return undefined
-  if (!item.dueAt) return nextDue(item.startAt, item.recurrence) || undefined
-  const dateOnly = (value) => Date.parse(dayKeyOf(value) + 'T00:00:00Z')
-  const start = new Date(item.startAt)
-  const next = new Date(nextDeadline)
-  const offset = (dateOnly(start) - dateOnly(item.dueAt)) / 86400000
-  next.setDate(next.getDate() + offset)
-  next.setHours(start.getHours(), start.getMinutes(), start.getSeconds(), start.getMilliseconds())
-  return Number.isFinite(next.getTime()) ? next.toISOString() : undefined
-}
+const TRASH_RESTORE_MS = 5 * 60000
 
 /** Any kind other than the two container kinds behaves like a task. */
 // One node type only: everything in the tree is a task. The kind column stays
@@ -1526,6 +1497,15 @@ function createStore({ backupOnOpen = true } = {}) {
       if (item.startAt && Date.parse(item.startAt) > now.getTime()) continue
       if (reminders.waiting(item.id, now)) continue
       const last = item.lastNotifiedAt ? new Date(item.lastNotifiedAt).getTime() : 0
+      if (isPeriodicReminder(item.recurrence)) {
+        const scheduledAt = latestPeriodicReminder(item, now)
+        if (scheduledAt !== null && last < scheduledAt) {
+          const due = Date.parse(item.dueAt)
+          candidates.push({ item, due: Number.isFinite(due) ? due : Number.MAX_SAFE_INTEGER,
+            urgent: Number.isFinite(due) && due - now.getTime() <= 3 * 86400000 })
+        }
+        continue
+      }
       if (!item.dueAt) {
         if (longTermMs <= 0) continue
         // Long-term work has no deadline to count down; it recurs on its own
@@ -1583,8 +1563,11 @@ function createStore({ backupOnOpen = true } = {}) {
     lastSendAt = now.getTime()
   }
 
+  let storeClosed = false
   const store = {
     close() {
+      if (storeClosed) return
+      storeClosed = true
       reminders.close()
       db.close()
     },
@@ -1737,7 +1720,8 @@ function createStore({ backupOnOpen = true } = {}) {
         if (mirror && next.title !== item.title) {
           db.prepare('UPDATE study_tasks SET title=?, updated_at=? WHERE id=?').run(next.title, stamp, mirror.id)
         }
-        if (next.startAt !== item.startAt || next.dueAt !== item.dueAt) {
+        if (next.startAt !== item.startAt || (next.dueAt || null) !== (item.dueAt || null) ||
+            JSON.stringify(next.recurrence) !== JSON.stringify(item.recurrence)) {
           reminders.forget(id)
           db.prepare('UPDATE items SET last_notified_at=NULL, defer_started_at=NULL WHERE id=?').run(id)
         }
@@ -1788,36 +1772,8 @@ function createStore({ backupOnOpen = true } = {}) {
             .run('task', id, studyDayKey(new Date(completedAt)), completedAt, onTime)
         }
         if (done) reminders.forget(id)
-        // Reopening an occurrence leaves its already-created successor intact.
-        if (!done || item.completedAt || !item.recurrence?.freq ||
-            db.prepare('SELECT id FROM items WHERE recurrence_source_id=? LIMIT 1').get(id)) return
-        const due = nextDue(item.dueAt, item.recurrence)
-        if (due) {
-          const recurrence = item.recurrence.freq === 'monthly'
-            ? { ...item.recurrence, monthDay: item.recurrence.monthDay || new Date(item.dueAt || completedAt).getDate() }
-            : item.recurrence
-          const copy = this.addItem({
-            kind: item.kind,
-            title: item.title,
-            parentId: item.parentId,
-            priority: item.priority,
-            note: item.note,
-            dueAt: due,
-            startAt: nextTaskStart(item, due),
-            location: item.location,
-            tags: item.tags,
-            taskType: item.taskType,
-          })
-          db.prepare('UPDATE items SET recurrence=?, depends_on=?, recurrence_source_id=? WHERE id=?').run(
-            JSON.stringify(recurrence),
-            JSON.stringify(item.dependsOn || []),
-            id,
-            copy.id,
-          )
-        }
       })
-      // Return the stored row, not the pre-update snapshot: notes, timestamps
-      // and a recurrence's next due date must be visible to the caller.
+      // Return the stored completion note and timestamps.
       const stored = getItem(id)
       return stored ? { ...stored, derived: undefined } : { ...item, completedAt: completedAt || undefined }
     },
@@ -1944,17 +1900,34 @@ function createStore({ backupOnOpen = true } = {}) {
       })
       return { id, promoted: children.length }
     },
+    listTrash(now = new Date()) {
+      const cutoff = new Date(now.getTime() - TRASH_RESTORE_MS).toISOString()
+      return db.prepare('SELECT id,payload,deleted_at FROM trash WHERE deleted_at>? ORDER BY deleted_at DESC, id')
+        .all(cutoff).flatMap((row) => {
+          const item = safeJson(row.payload, null)
+          const deletedAt = Date.parse(row.deleted_at)
+          if (!item?.title || !Number.isFinite(deletedAt)) return []
+          return [{ id: row.id, title: item.title, deletedAt: row.deleted_at, expiresAt: deletedAt + TRASH_RESTORE_MS }]
+        })
+    },
     undelete(id) {
       const row = db.prepare('SELECT id,payload,deleted_at FROM trash WHERE id=?').get(id)
-      if (!row) throw new Error(`nothing to restore: ${id}`)
-      if (Date.now() - new Date(row.deleted_at).getTime() > 5 * 60000) {
+      if (!row) throw new Error('任务不存在，可能已恢复或超过撤销期限')
+      const expiresAt = Date.parse(row.deleted_at) + TRASH_RESTORE_MS
+      if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) {
         db.prepare('DELETE FROM trash WHERE id=?').run(id)
-        throw new Error('撤销窗口已过（5 分钟）')
+        throw new Error('不能撤销超过 5 分钟的删除')
       }
       const item = JSON.parse(row.payload)
+      const existing = getItem(id)
+      if (existing) {
+        db.prepare('DELETE FROM trash WHERE id=?').run(id)
+        return existing
+      }
+      if (item.parentId && !getItem(item.parentId)) item.parentId = null
       write(() => {
         db.prepare(
-          `INSERT OR REPLACE INTO items (${ITEM_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO items (${ITEM_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         ).run(
           item.id,
           item.kind,
@@ -3401,6 +3374,7 @@ function createStore({ backupOnOpen = true } = {}) {
       return { recorded: true }
     },
     recordStudyActivity(sessionId, spans, now) { return studyActivity.record(sessionId, spans, now) },
+    recordExternalStudyActivity(taskId, spans, now) { return studyActivity.recordExternal('external-study:' + taskId, spans, now) },
 
     /** Session time and completion events are summarized without conversation content. */
     studyHabitSummary(days = 14, now = new Date()) {
@@ -4123,8 +4097,10 @@ function createStore({ backupOnOpen = true } = {}) {
       }
     },
   })
+  const studyProfile = createStudyProfile(db, write, { validDate: validStudyDate, dayKey: dayKeyOf })
   const studyPermissions = createExternalStudyPermissions(db, {
     write, summary: (now) => store.studyHabitSummary(14, now), studyDay: studyDayKey,
+    discardProfile: studyProfile.discardWorkspace,
   })
   const externalStudy = createExternalStudy(db, {
     groupAt: (root) => studyGroups.ownsRoot(root),
@@ -4132,6 +4108,7 @@ function createStore({ backupOnOpen = true } = {}) {
     dshOnly: (taskId) => Boolean(studyGroups.member.get(taskId)?.dsh_only),
     habits: studyPermissions.data, toolGrant: studyPermissions.toolGrant, clearPermissions: studyPermissions.forget,
     planningGrant: studyPermissions.planningGrant,
+    profileGrant: studyPermissions.profileGrant,
     allowIndependentCourse: (taskId) => studyGroups.allowIndependentCourse(taskId),
     recoverNative: (task) => nativeAnswers.recoverTask(task, new Date()),
     dataDir: realpathSync(DATA_DIR),
@@ -4205,8 +4182,20 @@ function createStore({ backupOnOpen = true } = {}) {
     studyPermissions.set(folder, capability, enabled)
     return store.externalWorkspaces()
   }
+  store.profileView = () => ({ ...studyProfile.view(), workspaces: store.externalWorkspaces().map((folder) => {
+    const access = studyPermissions.profileAccess(folder.id, folder.path)
+    return { id: folder.id, title: folder.title || folder.taskTitle, missing: folder.missing, read: access?.read || [], submit: access?.submit || [] }
+  }) })
+  store.setExternalProfileAccess = (input) => {
+    const folder = store.externalWorkspaces().find((item) => item.id === input.id)
+    if (input.enabled === true && folder && !folder.missing && PROFILE_KINDS.includes(input.kind) && ['read', 'submit'].includes(input.access)) {
+      if (folder.groupId) studyGroups.refreshSharedKit(folder.id)
+      else externalStudy.refreshTaskKit(folder.taskId)
+    }
+    studyPermissions.setProfile(folder, input)
+  }
   if (backupOnOpen) writeBackup(db)
-  return Object.assign(store, { externalStudy, studyGroups, studyPermissions })
+  return Object.assign(store, { externalStudy, studyGroups, studyPermissions, studyProfile })
 }
 
 export async function configureStudyGroup({ title, root, courses }) {
@@ -5059,6 +5048,30 @@ function buildTools(store) {
     },
     {
       definition: {
+        name: 'study_profile_read',
+        description: 'Read learner profile summaries and revisions for the categories the user has authorized.',
+        parameters: objectSchema({}, []),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute() { return store.studyProfile.readFor('dsh') },
+      },
+    },
+    {
+      definition: {
+        name: 'study_profile_update',
+        description: 'Update a learner profile topic only with new supported information. Keep user corrections and distinguish learner self-reports from study observations.',
+        parameters: objectSchema({
+          kind: { type: 'string', enum: PROFILE_KINDS }, topic: strings, summary: strings,
+          observedOn: { ...strings, description: 'Observation date in local YYYY-MM-DD.' },
+          basis: { type: 'string', enum: ['self', 'observed'] }, evidence: strings,
+          needsConfirmation: { type: 'boolean', description: 'Whether a dated observation is still awaiting confirmation.' },
+          expectedRevision: { type: 'integer', minimum: 0 },
+        }, ['kind', 'topic', 'summary', 'observedOn', 'basis', 'evidence', 'expectedRevision']),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute(args) { return store.studyProfile.edit(args, { kind: 'dsh' }) },
+      },
+    },
+    {
+      definition: {
         name: 'study_shelf_delete',
         description: 'Delete one shelf item by id; use it to remove a duplicate entry.',
         parameters: objectSchema({ id: { ...strings, description: 'Shelf item id.' } }, ['id']),
@@ -5312,7 +5325,8 @@ export function apply(ctx, config = {}) {
   const studyRequests = createExternalStudyRequests({
     folders: store.externalWorkspaces, hasGrants: store.studyPermissions.hasToolGrants,
     grantFor: (id, path, scope) => scope === 'planning' ? store.studyPermissions.planningGrant(id, path)
-      : runtimeConfig.studyMode ? store.studyPermissions.toolGrant(id, path) : undefined,
+      : !runtimeConfig.studyMode ? undefined : scope === 'profile' ? store.studyPermissions.profileGrant(id, path)
+        : store.studyPermissions.toolGrant(id, path),
     execute: createExternalStudyTools(store, toolDefinitions, store.studyPermissions),
   })
   ctx.effect(() => () => store.close())
@@ -5324,6 +5338,7 @@ export function apply(ctx, config = {}) {
   const adviceController = new AbortController()
   let calendarJob
   let studyJob
+  let manualAdvice
   ctx.effect(() => () => {
     adviceController.abort()
     calendarJob?.controller.abort()
@@ -5351,30 +5366,48 @@ export function apply(ctx, config = {}) {
       weatherAutomatic: settings.calendarAutoRefresh,
     }
   }
-  const generateAdvice = async (now, force = false) => {
+  const generateAdvice = async (now, { force = false, manual = false } = {}) => {
     if (!runtimeConfig.studyPanel || adviceController.signal.aborted) return
-    if (force) store.todayTip(now, true)
-    if (DEV) return
     const settings = store.readSettings()
-    if (settings.dailyAdvice === false) return
+    const useLocal = () => {
+      if (!force) return
+      const previous = store.todayTip(now)
+      if (manual && previous.source === 'deepseek') return 'unchanged'
+      store.todayTip(now, true)
+      return 'local'
+    }
+    if (!manual && (DEV || settings.dailyAdvice === false)) return force ? useLocal() : undefined
     const llm = ctx.get?.('llm')
-    if (typeof llm?.stream !== 'function') return
-    const providers = llm.listProviders?.().map((entry) => entry.id || entry) || []
-    const provider = providers.find((id) => id === 'deepseek-official') ||
-      providers.find((id) => typeof id === 'string' && /deepseek/i.test(id))
-    if (!provider) return
+    if (typeof llm?.stream !== 'function') return useLocal()
     const day = studyDayKey(now)
-    if (!store.claimDailyAdvice(day, now, force)) return
-    studyJob?.abort()
-    const controller = new AbortController()
-    studyJob = controller
-    const signal = AbortSignal.any([adviceController.signal, controller.signal, AbortSignal.timeout(50000)])
-    const context = store.studyAdviceContext(now, settings)
+    if (!force && studyJob) return
+    let controller
     try {
-      const text = await deepSeekAdvice(llm, provider, { ...store.dailyAdviceInput(day, now), context }, signal)
-      if (!signal.aborted && text) store.saveDailyAdvice(day, text, context.region)
+      const providers = (llm.listProviders?.() || []).map((entry) => entry.id || entry)
+      const provider = providers.find((id) => id === 'deepseek-official') ||
+        providers.find((id) => typeof id === 'string' && /deepseek/i.test(id))
+      if (!provider) return useLocal()
+      if (!store.claimDailyAdvice(day, now, force)) return
+      studyJob?.abort()
+      controller = new AbortController()
+      studyJob = controller
+      const signal = AbortSignal.any([adviceController.signal, controller.signal, AbortSignal.timeout(50000)])
+      const context = store.studyAdviceContext(now, settings)
+      const learnerProfile = store.studyProfile.readFor('advice')
+      const text = await deepSeekAdvice(llm, provider, { ...store.dailyAdviceInput(day, now), context,
+        ...(Object.keys(learnerProfile).length ? { learnerProfile } : {}),
+      }, signal)
+      if (controller.signal.aborted || adviceController.signal.aborted) return 'cancelled'
+      if (signal.aborted || !text) throw new Error('DeepSeek advice returned no usable result')
+      store.saveDailyAdvice(day, text, context.region)
+      return 'deepseek'
+    } catch (error) {
+      if (controller?.signal.aborted || adviceController.signal.aborted) return 'cancelled'
+      reportAdviceError(error)
+      if (force && store.todayTip(now).source === 'local') store.todayTip(now, true)
+      return 'failed'
     } finally {
-      if (studyJob === controller) studyJob = undefined
+      if (controller && studyJob === controller) studyJob = undefined
     }
   }
   const reportAdviceError = (error) => {
@@ -5427,15 +5460,12 @@ export function apply(ctx, config = {}) {
       .finally(() => {
         if (calendarJob !== job) return
         calendarJob = undefined
-        if (job.refreshStudy && !signal.aborted) generateAdvice(new Date(), true).catch(reportAdviceError)
+        if (job.refreshStudy && !signal.aborted) generateAdvice(new Date(), { force: true }).catch(reportAdviceError)
       })
     return job.promise
   }
   const applySettingsEffects = (previous, next) => {
-    if (previous.dailyAdvice !== false && next.dailyAdvice === false) {
-      studyJob?.abort()
-      store.todayTip(new Date(), true)
-    }
+    if (previous.dailyAdvice !== false && next.dailyAdvice === false && !manualAdvice) studyJob?.abort()
     if (previous.adviceRegion !== next.adviceRegion) {
       studyJob?.abort()
       refreshCalendar(new Date(), { force: true, refreshStudy: true })
@@ -5600,8 +5630,8 @@ export function apply(ctx, config = {}) {
           const method = url.pathname.startsWith(`${API_PREFIX}/`) ? url.pathname.slice(API_PREFIX.length + 1) : ''
           // The plugin-level switch retires the study data surface entirely; the
           // page then shows its empty state instead of an error.
-          const gated = ['learning', 'study-tasks', 'study-groups', 'shelf', 'mistakes', 'tip', 'habits', 'study-time', 'external-studies']
-          const gatedPrefixes = ['mistake.', 'shelf.', 'topic.', 'subject.', 'studytask.', 'study-group.', 'study-time.', 'tip.', 'external-study.']
+          const gated = ['learning', 'study-tasks', 'study-groups', 'shelf', 'mistakes', 'tip', 'habits', 'study-time', 'external-studies', 'study-profile']
+          const gatedPrefixes = ['mistake.', 'shelf.', 'topic.', 'subject.', 'studytask.', 'study-group.', 'study-time.', 'tip.', 'external-study.', 'study-profile.']
           const gatedMethods = ['plan.generate', 'plan.done', 'plan.move', 'plan.materials', 'habit.beat']
           const isStudyMethod =
             gated.includes(method) ||
@@ -5617,6 +5647,7 @@ export function apply(ctx, config = {}) {
               tip: { day: '', text: '' },
               habits: { days: [], totalMinutes: 0, activeDays: 0, streak: 0, averageMinutes: 0, completionRate: 0 },
               'study-time': { weekStart: '', days: [] },
+              'study-profile': null,
               'external-studies': [],
             }
             // Reads stay quiet so the page can render its empty state; writes
@@ -5629,6 +5660,10 @@ export function apply(ctx, config = {}) {
             if (req.method === 'GET' && method === 'snapshot') {
               const at = DEV && url.searchParams.get('at')
               writeJson(res, 200, { ok: true, data: store.snapshot(at ? new Date(at) : undefined) })
+              return
+            }
+            if (req.method === 'GET' && method === 'trash') {
+              writeJson(res, 200, { ok: true, data: store.listTrash() })
               return
             }
             if (req.method === 'GET' && method === 'session') {
@@ -5686,6 +5721,10 @@ export function apply(ctx, config = {}) {
             }
             if (req.method === 'GET' && method === 'habits') {
               writeJson(res, 200, { ok: true, data: store.studyHabitSummary() })
+              return
+            }
+            if (req.method === 'GET' && method === 'study-profile') {
+              writeJson(res, 200, { ok: true, data: store.profileView() })
               return
             }
             if (req.method === 'GET' && method === 'background') {
@@ -5917,6 +5956,33 @@ export function apply(ctx, config = {}) {
                 writeJson(res, 200, { ok: true, data })
                 return
               }
+              case 'study-profile.edit':
+              case 'study-profile.remove':
+              case 'study-profile.review':
+              case 'study-profile.permission':
+              case 'study-profile.external': {
+                if (method === 'study-profile.edit') store.studyProfile.edit(body)
+                if (method === 'study-profile.remove') store.studyProfile.remove(body)
+                if (method === 'study-profile.review') store.studyProfile.review(body)
+                if (method === 'study-profile.permission') {
+                  if (body.consumer === 'advice' && body.enabled === false) studyJob?.abort()
+                  if (body.consumer === 'dsh' && body.enabled === true && !runtimeConfig.studyMode) throw new Error('学习模式已关闭。')
+                  store.studyProfile.setPermission(body)
+                }
+                if (method === 'study-profile.external') {
+                  if (body.enabled === true && !runtimeConfig.studyMode) throw new Error('学习模式已关闭。')
+                  store.setExternalProfileAccess(body)
+                }
+                writeJson(res, 200, { ok: true, data: store.profileView() })
+                return
+              }
+              case 'study-profile.refresh-advice': {
+                manualAdvice ||= generateAdvice(new Date(), { force: true, manual: true })
+                  .finally(() => { manualAdvice = undefined })
+                const refreshStatus = await manualAdvice
+                writeJson(res, 200, { ok: true, data: { ...store.todayTip(), refreshStatus } })
+                return
+              }
               case 'studytask.update': {
                 const data = store.updateStudyTask(body.id, body.patch || body)
                 store.refreshStudyTaskShare(body.id)
@@ -6140,11 +6206,11 @@ export function apply(ctx, config = {}) {
                 return
             }
           } catch (error) {
-            if (error instanceof PlannerBackupError) {
+            if (error instanceof PlannerBackupError || error instanceof StudyProfileInputError) {
               writeJson(res, error.status, { ok: false, error: error.message })
               return
             }
-            if (method.startsWith('external-study.') || method.startsWith('study-group.') || ['studytask.create', 'studytask.delete'].includes(method)) {
+            if (method.startsWith('external-study.') || method.startsWith('study-group.') || ['studytask.create', 'studytask.delete', 'study-profile.external'].includes(method)) {
               const detail = error instanceof ExternalStudyInputError ? error.message
                 : ['ENOENT', 'ENOTDIR'].includes(error?.code) ? '无法找到所选文件夹或其中的学习文件。'
                   : ['EPERM', 'EACCES'].includes(error?.code) ? '无法写入所选文件夹，请检查目录权限。' : null

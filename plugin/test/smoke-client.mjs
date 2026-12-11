@@ -44,7 +44,7 @@ const fakeWindow = {
 }
 
 const run = new Function('window', code.replace('__internals: {',
-  '__internals: { api, createStudyClock, queueStudyActivity, BoardView, CalendarView, TreeView, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, ExternalStudyTab, StudyPlanTab, studyLaneNodes, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
+  '__internals: { api, createStudyClock, queueStudyActivity, BoardView, CalendarView, TreeView, ArchiveView, PlannerNotice, Modal, DialogActions, DialogDisclosure, MistakeTab, SettingsModal, StudyOverview, TodayStudyProgress, ExternalStudyTab, StudyPlanTab, StudyHabitTab, StudyProfilePanel, StudyAdviceRefresh, studyLaneNodes, studyLocalDayKey, listSkinOptions, applySkin, applySkinChoice, setHostUi, setLegacyBackgroundAssets, anchoredMenuPosition, profileForSkin, normalizeAppearance, colorOfName, adviceBlocks, adviceExcerpt,'))
 run(fakeWindow)
 
 if (!captured) throw new Error('client.js never called window.__ModuleLoader__.load')
@@ -150,6 +150,50 @@ assert(lunarDateLabel(new Date(2025, 6, 25, 12)).includes('闰六月初一'), 'l
 
 const descendants = (value) => Array.isArray(value) ? value.flatMap(descendants) :
   value && typeof value === 'object' ? [value, ...descendants(value.children)] : []
+const sameDayTasks = [
+  { ...sample[0], boardOrder: 0 },
+  { ...sample[1], boardOrder: 2 },
+  { ...sample[1], id: 'earlier-on-board', title: '看板靠前', boardOrder: 1, dueAt: at(2026, 11, 10, 17) },
+]
+const monthView = plugin.__internals.CalendarView({ t: (key) => key, items: sameDayTasks, draft: '',
+  selectedKey: '2026-11-10', anchor: new Date(2026, 10, 1) })
+const monthCell = descendants(monthView).find((node) => node.props.className === 'lp-cell' && node.props.key === '2026-11-10')
+const cellTitles = descendants(monthCell).filter((node) => node.props.className === 'lp-cell-title')
+assert(cellTitles.length === 1 && cellTitles[0].children[0] === '看板靠前' &&
+  descendants(monthCell).some((node) => node.props.className === 'lp-count' && node.children.includes('3')),
+  'the month cell displays one highest-priority title, breaks ties by board order, and retains the count')
+assert(descendants(monthView).filter((node) => node.props.className === 'lp-tree-row').length === 3,
+  'the selected day still shows all tasks')
+
+const noticeActions = []
+const noticeProps = { t: (key) => key, note: { id: 'undo-a', undoId: 'a', body: '测试任务' },
+  onDismiss: (id) => noticeActions.push(['dismiss', id]), onUndo: (id) => noticeActions.push(['undo', id]) }
+const notice = descendants(plugin.__internals.PlannerNotice(noticeProps))
+notice.find((node) => node.props.className === 'lp-notice-dismiss').props.onClick()
+notice.find((node) => node.props.className.includes('lp-notice-undo')).props.onClick()
+assert(JSON.stringify(noticeActions) === JSON.stringify([['dismiss', 'undo-a'], ['undo', 'a']]),
+  'clicking a deletion notice dismisses it while its own undo button restores the task')
+const initialEffect = ReactStub.useEffect
+let startNoticeTimer
+ReactStub.useEffect = (effect) => { startNoticeTimer = effect }
+try {
+  plugin.__internals.PlannerNotice({ ...noticeProps, note: { id: 'ordinary', body: '普通提醒' } })
+  const originalTimeout = globalThis.setTimeout
+  let timeout
+  globalThis.setTimeout = (callback, delay) => { timeout = { callback, delay } }
+  try { startNoticeTimer() } finally { globalThis.setTimeout = originalTimeout }
+  timeout.callback()
+  assert(timeout.delay === 8000 && noticeActions.at(-1).join('/') === 'dismiss/ordinary',
+    'in-panel reminders dismiss automatically after eight seconds')
+} finally {
+  ReactStub.useEffect = initialEffect
+}
+const archive = descendants(plugin.__internals.ArchiveView({ t: noticeProps.t, items: [], onUndo: noticeProps.onUndo,
+  trash: [{ id: 'b', title: '另一项任务', deletedAt: new Date().toISOString() }] }))
+archive.find((node) => node.type === 'button' && node.children.includes('trashUndo')).props.onClick()
+assert(archive.some((node) => node.type === 'h2' && node.children.includes('trashTitle')) && noticeActions.at(-1).join('/') === 'undo/b',
+  'the archive shows a working trash section even without archived work')
+
 const advice = ['', '## **先安排一段复习** ##', '1. 复习错题', '   - 先回想，再核对答案', '2. 预留休息时间', '',
   '> 参考 [官方说明](https://example.invalid/notes)', '',
   '<b>原样文本</b> [脚本链接](javascript:alert(1))']
@@ -263,6 +307,41 @@ assert(JSON.stringify(treeMoves) === JSON.stringify([
   ['a', null, 'b', '工作'], ['a', 'b', null, '工作'], ['a', null, null, '工作'],
 ]), 'cross-category drops can sort, nest, or move directly to the category root')
 assert(!tree.some((node) => node.props.key === 'cat:其他'), 'empty categories stay hidden at rest')
+
+const profileEntry = { topic: 'Recall', summary: 'Current summary', observedOn: '2026-11-10', basis: 'self',
+  updatedAt: at(2026, 11, 10, 9), source: { kind: 'user' } }
+const proposedEntry = { id: 'fixture', kind: 'longTerm', entry: { ...profileEntry, summary: 'Proposed summary' }, source: { kind: 'external' } }
+const { StudyHabitTab, StudyProfilePanel, StudyAdviceRefresh } = plugin.__internals
+const habitsTree = descendants(StudyHabitTab({ t: (key) => key, data: null }))
+assert(habitsTree.findIndex((node) => node.props.className?.includes('lp-habit-timetable')) <
+  habitsTree.findIndex((node) => node.type === StudyProfilePanel), 'the profile is placed below the timetable even while habit data loads')
+const refreshing = descendants(StudyAdviceRefresh({ t: (key) => key, advice: { status: 'pending' } }))
+const refreshFailed = descendants(StudyAdviceRefresh({ t: (key) => key, advice: { status: 'failed' } }))
+assert(refreshing.find((node) => node.type === 'button').props.disabled &&
+  refreshFailed.some((node) => node.children.includes('profileAdviceFailed')), 'the advice action distinguishes a pending refresh and model failure')
+const profileState = [{ profiles: { longTerm: { revision: 1, entries: [profileEntry] }, recent: { revision: 0, entries: [] } },
+  pending: [proposedEntry], permissions: {}, workspaces: [] }, null, false, '', '']
+let profileHook = 0
+ReactStub.useState = () => {
+  const index = profileHook++
+  return [profileState[index], (value) => { profileState[index] = value }]
+}
+try {
+  const renderProfile = () => {
+    profileHook = 0
+    return descendants(plugin.__internals.StudyProfilePanel({ t: (key) => key }))
+  }
+  const overview = renderProfile()
+  assert(overview.some((node) => node.children.includes('profileLong')) && overview.some((node) => node.children.includes('profileRecent')),
+    'the habits profile displays both categories')
+  overview.find((node) => node.type === 'button' && node.children.includes('profileReview')).props.onClick()
+  const review = renderProfile().find((node) => node.type === plugin.__internals.Modal)
+  assert(descendants(review).some((node) => node.children.includes('Current summary')) &&
+    descendants(review).some((node) => node.children.includes('profileAccept')),
+    'the profile review shows the current entry alongside an editable suggestion')
+} finally {
+  ReactStub.useState = initialState
+}
 
 const { Modal, DialogActions, DialogDisclosure } = plugin.__internals
 const footer = ReactStub.createElement(DialogActions, null, 'Save and cancel')
@@ -515,7 +594,7 @@ try {
     { id: 'future', state: 'todo', title: '未来任务', scheduled: true },
   ]
   let stateIndex = 0
-  ReactStub.useState = (initial) => originalUseState(stateIndex++ === 2 ? tasks : initial)
+  ReactStub.useState = (initial) => originalUseState(stateIndex++ === 1 ? tasks : initial)
   const t = (key) => ({ studyTodayCompleted: '{n}/{total} complete', studyNewLabel: 'New', studyReviewLabel: 'Review' }[key] || key)
   const overview = descendants(StudyOverview({ t, data: { plan: [] }, onOpenPlan() {} }))
   const progressView = overview.find((node) => node.type === TodayStudyProgress)

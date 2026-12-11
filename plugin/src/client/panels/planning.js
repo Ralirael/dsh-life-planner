@@ -1,3 +1,29 @@
+function PlannerNotice({ t, note, onDismiss, onUndo, busy }) {
+  const [hovered, setHovered] = React.useState(false);
+  const [focused, setFocused] = React.useState(false);
+  const { id, undoId, createdAt } = note;
+  const text = undoId ? { title: `${t('deletedHint')} ${note.body}` } : describeReminder(note, t);
+  React.useEffect(() => {
+    if (hovered || focused) return undefined;
+    const timer = setTimeout(() => onDismiss(id), 8000);
+    return () => clearTimeout(timer);
+  }, [id, hovered, focused, onDismiss]);
+
+  return h('div', { className: 'lp-notice', title: createdAt ? new Date(createdAt).toLocaleString() : undefined,
+    onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false),
+    onFocus: () => setFocused(true), onBlur: (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+    },
+    onClick: (event) => { if (event.target === event.currentTarget) onDismiss(id); },
+  },
+    h('button', { className: 'lp-notice-dismiss', type: 'button', onClick: () => onDismiss(id),
+      'aria-label': `${t('close')} · ${text.title}${text.body ? ` · ${text.body}` : ''}` },
+      h('span', { className: 'lp-notice-title' }, text.title),
+      text.body ? h('span', { className: 'lp-notice-body' }, text.body) : null),
+    undoId ? h('button', { className: 'lp-btn-ghost lp-notice-undo', type: 'button', disabled: busy,
+      onClick: () => onUndo(undoId) }, t('trashUndo')) : null);
+}
+
 function Panel(props) {
   const t = props.t;
   // The last snapshot and settings are cached so the first paint has content
@@ -26,9 +52,12 @@ function Panel(props) {
   const [settings, setSettings] = React.useState(cached ? cached.settings : null);
   const [settingsOpen, setSettingsOpen] = React.useState(null);
   const [notices, setNotices] = React.useState([]);
+  const [trash, setTrash] = React.useState(null);
+  const [trashError, setTrashError] = React.useState('');
   const [focusItem, setFocusItem] = React.useState('');
   const [confirmCard, setConfirmCard] = React.useState(null);
   const snapshotGeneration = React.useRef(0);
+  const trashGeneration = React.useRef(0);
 
   // An in-app floating confirmation anchored to the control that asked, so
   // the desktop shell never needs to render a native dialog.
@@ -68,6 +97,22 @@ function Panel(props) {
   const reload = React.useCallback(() => {
     reloadData().catch((err) => setError(err.message));
   }, [reloadData]);
+
+  const reloadTrash = (active = () => true) => {
+    const generation = ++trashGeneration.current;
+    const current = () => active() && generation === trashGeneration.current;
+    api('trash', undefined, { fresh: true }).then((rows) => {
+      if (current()) { setTrash(rows.filter((item) => item.expiresAt > Date.now())); setTrashError(''); }
+    }).catch((err) => { if (current()) setTrashError(err.message); });
+  };
+  useVisibleRefresh(reloadTrash, 15000, tab === 'archive', true);
+  React.useEffect(() => {
+    if (tab !== 'archive' || !trash?.length) return undefined;
+    const until = Math.min(...trash.map((item) => item.expiresAt));
+    const timer = setTimeout(() => setTrash((items) => items?.filter((item) => item.expiresAt > Date.now())),
+      Math.max(0, until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [tab, trash]);
 
   React.useEffect(() => {
     if (typeof document === 'undefined' || !['board', 'tree', 'calendar'].includes(tab)) return undefined;
@@ -221,17 +266,20 @@ function Panel(props) {
       .finally(() => setBusy(false));
   };
 
-  const dismissNotice = (note) => {
-    if (note.undoId) {
-      api('item.undelete', { id: note.undoId })
-        .then(() => {
-          setNotices((current) => current.filter((entry) => entry.id !== note.id));
-          reload();
-        })
-        .catch((err) => setError(err.message));
-      return;
-    }
-    setNotices((current) => current.filter((entry) => entry.id !== note.id));
+  const dismissNotice = React.useCallback((id) => {
+    setNotices((current) => current.filter((entry) => entry.id !== id));
+  }, []);
+  const undoDelete = (id) => {
+    setBusy(true);
+    api('item.undelete', { id }).then(() => {
+      trashGeneration.current += 1;
+      setTrash((items) => items?.filter((item) => item.id !== id) ?? null);
+      dismissNotice(`undo-${id}`);
+      reload();
+    }).catch((err) => setError(err.message)).finally(() => {
+      if (tab === 'archive') reloadTrash();
+      setBusy(false);
+    });
   };
 
   const openNewTask = () => setEditor({ kind: 'task', title: '' });
@@ -324,7 +372,7 @@ function Panel(props) {
                   reload();
                   setNotices((current) =>
                     [
-                      { id: `undo-${id}`, undoId: id, title: t('deletedHint'), body: target ? target.title : '' },
+                      { id: `undo-${id}`, undoId: id, body: target?.title || '', createdAt: new Date().toISOString() },
                       ...current,
                     ].slice(0, 8),
                   );
@@ -349,7 +397,7 @@ function Panel(props) {
       ? h(
           'div',
           { className: 'lp-body', style: { padding: 0 } },
-          h(ArchiveView, { t, items, onRestore: restoreItem }),
+          h(ArchiveView, { t, items, colorOverrides, onRestore: restoreItem, trash, trashError, onUndo: undoDelete, busy }),
         )
       : null,
     tab === 'board'
@@ -402,28 +450,7 @@ function Panel(props) {
       ? h(
           'div',
           { className: 'lp-notices' },
-          notices.map((note) =>
-            h(
-              'div',
-              {
-                key: note.id,
-                className: 'lp-notice',
-                title: new Date(note.createdAt).toLocaleString(),
-                tabIndex: 0,
-                role: 'button',
-                onClick: () => dismissNotice(note),
-                onKeyDown: keyActivate(() => dismissNotice(note)),
-              },
-              note.undoId
-                ? h('div', { className: 'lp-notice-title' }, `${t('deletedHint')} ${note.body}`)
-                : h('div', { className: 'lp-notice-title' }, describeReminder(note, t).title),
-              h(
-                'div',
-                { className: 'lp-notice-body' },
-                note.undoId ? t('undoHint') : describeReminder(note, t).body,
-              ),
-            ),
-          ),
+          notices.map((note) => h(PlannerNotice, { key: note.id, t, note, onDismiss: dismissNotice, onUndo: undoDelete, busy })),
         )
       : null,
     settingsOpen

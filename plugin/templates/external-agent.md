@@ -15,7 +15,8 @@
 - 用户在「外部工作区」授权学习工具后，在此目录运行 `node .dsh-study/study.mjs tools` 查看清单。用 `node .dsh-study/study.mjs call <工具名> -` 从标准输入传 JSON 对象，或把 `-` 换成工作区内的 JSON 文件。若返回 `pending`，用 `result <请求ID>` 查询，由运行中的 DSH 处理。
 - 用户单独开启「授权规划工具」后，同一清单还会列出规划工具。用 `planner_calendar` 按日期查看 DSH 规划日历，普通任务和规划书按用户确认的范围修改。课程进度继续用学习工具管理。
 - 可以调整课程目标和摘要、查询课程错题、管理书架和周时间表、导入已登记资料和提取 PDF。修改共享计划和资料前以用户确认的范围为准。已有取题、批改和交接命令可继续直接使用。
-- 用户单独授权习惯摘要后可运行 `node .dsh-study/study.mjs habits`。只有外部客户端能实际测量前台时长时才通过 `study_report_activity` 提交时间区间。没有测量数据时，参考进度和用户提供的学习时间。
+- 用户单独授权习惯摘要后可运行 `node .dsh-study/study.mjs habits`。学习工具已授权且外部客户端有实测记录时，用 `study_report_activity` 上报前台区间。过去 24 小时内的记录可补报，每段最多 2 小时。`from` 和 `to` 用毫秒时间戳，查看每段结果和入库秒数。作答时间或消息时间不能替代前台计时。
+- 画像权限独立于学习工具和习惯摘要。在「学习 → 习惯 → 画像使用权限」授权后，用 `node .dsh-study/study.mjs tools` 查看可用项。`call study_profile_read` 读取已授权的长期或近期摘要，`call study_profile_update -` 提交单项建议，等待用户在习惯页审核。传 `kind`（`longTerm` 或 `recent`）、`topic`、`summary`、`observedOn`（本地日期 `YYYY-MM-DD`）、`basis`（用户自述用 `self`，实际学习观察用 `observed`）和简短 `evidence`。只提交有新依据的内容，避免复制对话原文或无关个人信息。近期状态跨日保留，参考观察日期。仅有提交授权时也可提交，无需读取原画像。
 - 授权后可用 `node .dsh-study/study.mjs run <工作区内的脚本.mjs>` 在本地运行资料处理程序。共用课程先获取占用。题组、计分与出处使用课程命令。
 
 ### 安排这一轮
