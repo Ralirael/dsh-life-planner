@@ -1,7 +1,7 @@
 // Zero-dependency bundler: concatenates src/client sources into plugin/client.js.
 // Order matters: shared helpers and UI primitives first, the entry object last.
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -71,19 +71,31 @@ for (const name of modules) {
     declared.set(symbol, name)
   }
 }
-const out = template.replace(/\/\*__INCLUDES__\*\//, () =>
-  modules
+function includeModules(source, selected) {
+  const out = source.replace(/\/\*__INCLUDES__\*\//, () => selected
     .map((name) => `// ---- ${name} ----\n${readFileSync(join(srcDir, name), 'utf8').trimEnd()}\n`)
-    .join('\n'),
-)
-if (out === template || !out.includes('// ---- app.js ----')) {
-  throw new Error('index.js is missing the /*__INCLUDES__*/ marker; client.js would be empty')
+    .join('\n'))
+  if (out === source) throw new Error('Client entry is missing the /*__INCLUDES__*/ marker')
+  if (!out.includes('__PLUGIN_VERSION__')) throw new Error('Version placeholder is missing from the client sources')
+  return out.replaceAll('__PLUGIN_VERSION__', version)
 }
-if (!out.includes('__PLUGIN_VERSION__')) {
-  throw new Error('version placeholder __PLUGIN_VERSION__ is missing from the client sources')
-}
-const stamped = out.split('__PLUGIN_VERSION__').join(version)
 
-writeFileSync(target, stamped, 'utf8')
-console.log(`built client.js from ${modules.length} modules (${stamped.split('\n').length} lines), version ${version}`)
-for (const name of modules) console.log('  -', name)
+export function buildPortableClient() {
+  const source = `
+export function createPlannerPanels(React, { api, loadPlannerImage, confirmPlanner }) {
+  const h = React.createElement;
+/*__INCLUDES__*/
+  const localize = (language) => (key) => (DICTS[language] || DICTS.zh)[key] || DICTS.zh[key] || key;
+  return { Panel, StudyPanel, applySkin, currentSkin, initializePlannerAppearance, startBackgroundReminders,
+    watchStudyActivity, watchSharedAppearance, localize };
+}
+`
+  return includeModules(source, modules.filter((name) => name !== 'api.js' && name !== 'app.js'))
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const stamped = includeModules(template, modules)
+  writeFileSync(target, stamped, 'utf8')
+  console.log(`built client.js from ${modules.length} modules (${stamped.split('\n').length} lines), version ${version}`)
+  for (const name of modules) console.log('  -', name)
+}

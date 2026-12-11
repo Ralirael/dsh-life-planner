@@ -1,0 +1,38 @@
+html, body, #root { height: 100%; min-height: 0; margin: 0; }
+:root {
+  color-scheme: light;
+  --dsw-alias-bg-base: #faf9f6;
+  --dsw-alias-bg-layer-1: #f0efea;
+  --dsw-alias-bg-layer-2: #e6e4de;
+  --dsw-alias-border-l1: #ddd9d0;
+  --dsw-alias-border-l2: #cac6bd;
+  --dsw-alias-brand-primary: #276958;
+  --dsw-alias-label-primary: #222521;
+  --dsw-alias-label-secondary: #5b6259;
+  --dsw-alias-state-error-primary: #ad303a;
+  --dsw-alias-state-idle-primary: #69736d;
+  --dsw-alias-state-success-primary: #256649;
+  --dsw-alias-state-warn-primary: #885817;
+}
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+  --dsw-alias-bg-base: #1b201e;
+  --dsw-alias-bg-layer-1: #252b28;
+  --dsw-alias-bg-layer-2: #313a35;
+  --dsw-alias-border-l1: #414a44;
+  --dsw-alias-border-l2: #515b55;
+  --dsw-alias-brand-primary: #98d7bd;
+  --dsw-alias-label-primary: #f3f2ed;
+  --dsw-alias-label-secondary: #bfcbc4;
+  --dsw-alias-state-error-primary: #ff989a;
+  --dsw-alias-state-idle-primary: #a1aea6;
+  --dsw-alias-state-success-primary: #97d6b2;
+  --dsw-alias-state-warn-primary: #efc288;
+}
+body { font: 15px system-ui, sans-serif; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
+.planner-confirm { width: min(28rem, 85%); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; color: inherit; background: var(--dsw-alias-bg-base); }
+.planner-confirm::backdrop { background: rgb(0 0 0 / 40%); }
+.planner-confirm p { margin: 0 0 1rem; white-space: pre-wrap; }
+.planner-confirm form { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.planner-confirm button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 0.4rem 0.8rem; color: inherit; background: var(--dsw-alias-bg-layer-1); font: inherit; cursor: pointer; }
+.planner-confirm button[value="confirm"] { border-color: var(--dsw-alias-brand-primary); }

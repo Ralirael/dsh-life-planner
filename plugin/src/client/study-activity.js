@@ -60,7 +60,7 @@ function queueStudyActivity(sessionId, from, to) {
   sendStudyActivity(sessionId, state);
 }
 
-function watchStudyActivity(sessionId, element) {
+function watchStudyActivity(sessionId, element, reportSpan = (from, to) => queueStudyActivity(sessionId, from, to)) {
   const now = Date.now();
   const clock = createStudyClock({
     now: Date.now,
@@ -70,7 +70,7 @@ function watchStudyActivity(sessionId, element) {
       const view = element();
       return Boolean(view?.checkVisibility?.({ visibilityProperty: true }) ?? view?.getClientRects().length);
     },
-    report: (from, to) => queueStudyActivity(sessionId, from, to),
+    report: reportSpan,
   });
   const activity = () => clock.activity();
   const stop = () => clock.stop();

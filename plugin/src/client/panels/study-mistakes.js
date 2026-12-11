@@ -61,8 +61,8 @@ function MistakeTab(props) {
       })
       .catch((err) => props.onError(err.message));
   };
-  const removeMistake = (item) => {
-    if (typeof window !== 'undefined' && !window.confirm(t('mistakeDeleteAsk'))) return Promise.resolve(false);
+  const removeMistake = async (item) => {
+    if (!await confirmPlanner(t('mistakeDeleteAsk'), t)) return false;
     return api('mistake.delete', { id: item.id })
       .then(() => props.onReload())
       .then(() => true)

@@ -4,6 +4,19 @@
 const API_TIMEOUT_MS = 15000;
 const API_INFLIGHT = new Map();
 
+function confirmPlanner(message) {
+  return typeof window === 'undefined' || window.confirm(message);
+}
+
+async function loadPlannerImage(url) {
+  let source = url;
+  try { source = new URL(url, typeof document === 'undefined' ? 'http://dsh.internal/' : document.baseURI).href; }
+  catch { /* The fetch below reports an invalid URL. */ }
+  const response = await fetch(source);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
+}
+
 function api(method, body, { fresh = false, timeout = API_TIMEOUT_MS, retries = 2 } = {}) {
   const key = body === undefined && !fresh ? `GET ${method}` : '';
   if (key && API_INFLIGHT.has(key)) return API_INFLIGHT.get(key);

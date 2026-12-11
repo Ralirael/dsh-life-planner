@@ -63,11 +63,12 @@ export function createStudyProfile(db, write, { validDate, dayKey }) {
     const previous = keyOf(previousTopic)
     const index = profile.entries.findIndex(({ topic }) => keyOf(topic) === previous)
     const prior = profile.entries[index]
-    if (source.kind === 'dsh' && prior?.reviewed) throw new StudyProfileInputError('这项画像已由用户确认，请保留用户的更正。', 409)
-    if (source.kind === 'dsh' && prior && entry.observedOn < prior.observedOn) throw new StudyProfileInputError('请保留日期更新的画像。', 409)
+    const fromStudyMode = ['dsh', 'chatgpt'].includes(source.kind)
+    if (fromStudyMode && prior?.reviewed) throw new StudyProfileInputError('这项画像已由用户确认，请保留用户的更正。', 409)
+    if (fromStudyMode && prior && entry.observedOn < prior.observedOn) throw new StudyProfileInputError('请保留日期更新的画像。', 409)
     const duplicate = profile.entries.some(({ topic }, i) => i !== index && keyOf(topic) === keyOf(entry.topic))
     if (duplicate) throw new StudyProfileInputError('已有同名画像主题。', 409)
-    const updated = { ...entry, source, updatedAt: now.toISOString(), reviewed: source.kind !== 'dsh' }
+    const updated = { ...entry, source, updatedAt: now.toISOString(), reviewed: !fromStudyMode }
     if (index >= 0) profile.entries[index] = updated
     else {
       if (profile.entries.length >= 60) throw new StudyProfileInputError('此类画像已达到 60 条，请先整理已有记录。')
@@ -87,7 +88,7 @@ export function createStudyProfile(db, write, { validDate, dayKey }) {
       return { profiles, permissions, pending: pending.map(({ workspaceId, ...proposal }) => proposal) }
     },
     setPermission({ consumer, kind, enabled }) {
-      if (!['dsh', 'advice'].includes(consumer) || typeof enabled !== 'boolean') throw new StudyProfileInputError('画像授权无效。')
+      if (!['dsh', 'chatgpt', 'advice'].includes(consumer) || typeof enabled !== 'boolean') throw new StudyProfileInputError('画像授权无效。')
       return change((data) => {
         data.permissions[consumer] = { ...data.permissions[consumer], [kindOf(kind)]: enabled }
       })
@@ -100,10 +101,11 @@ export function createStudyProfile(db, write, { validDate, dayKey }) {
     edit(input, source = { kind: 'user' }, now = new Date()) {
       return change((data) => {
         const { kind, expectedRevision, previousTopic } = input
-        if (source.kind === 'dsh' && !permission(data, 'dsh', kind)) throw new StudyProfileInputError('请先授权 DSH 学习模式维护此类画像。', 403)
+        const fromStudyMode = ['dsh', 'chatgpt'].includes(source.kind)
+        if (fromStudyMode && !permission(data, source.kind, kind)) throw new StudyProfileInputError('请先授权本学习模式维护此类画像。', 403)
         const profile = latest(data, kind, expectedRevision)
         const record = entryFrom(input, source.kind === 'user', now)
-        return put(profile, record, source, now, source.kind === 'dsh' ? record.topic : text(previousTopic, 64) || record.topic)
+        return put(profile, record, source, now, fromStudyMode ? record.topic : text(previousTopic, 64) || record.topic)
       })
     },
     remove({ kind, topic, expectedRevision, confirm }) {

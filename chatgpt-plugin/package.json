@@ -1,0 +1,21 @@
+{
+  "name": "life-planner-chatgpt-desktop",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^22.16.0 || >=23.8.0" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/desktop.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "^4.4.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

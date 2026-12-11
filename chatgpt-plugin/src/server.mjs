@@ -1,0 +1,150 @@
+import { readFile } from 'node:fs/promises'
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { z } from 'zod'
+import { openPlannerHost } from './planner-host.mjs'
+import { desktopBackground } from './desktop-background.mjs'
+
+const panels = [
+  { id: 'planning', title: '规划', entrypoints: [{ type: 'global' }] },
+  { id: 'study', title: '学习', entrypoints: [{ type: 'global' }, { type: 'thread' }] },
+]
+const resource = (id) => `ui://life-planner/${id}.html`
+const readOnly = { readOnlyHint: true, openWorldHint: false }
+const STUDY_TOOLS = {
+  study_task_list: true, study_progress: true, study_plan_today: true, study_shelf_list: true,
+  study_time_plan: true, study_profile_read: true, study_template: true,
+  study_next_questions: false, study_answer: false, study_mistake_add: false, study_finish_today: false,
+  study_set_summary: false, study_set_target: false, study_set_day_target: false, study_set_time_plan: false,
+  study_record_sources: false, study_link_materials: false, study_attach_shelves: false, study_profile_update: false,
+}
+const modelText = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] })
+
+export function createDesktopServer({ request, html, tools, callStudy }) {
+  const server = new McpServer({ name: 'life-planner-desktop', version: '0.1.0' })
+  const requestForModel = async (method, body) => {
+    const result = await request(method, body)
+    if (!result.ok) throw new Error(result.error)
+    return modelText(result.data)
+  }
+  for (const panel of panels) {
+    registerAppResource(server, panel.id, resource(panel.id), { mimeType: RESOURCE_MIME_TYPE }, async () => ({
+      contents: [{ uri: resource(panel.id), mimeType: RESOURCE_MIME_TYPE, text: await html(panel.id) }],
+    }))
+    registerAppTool(server, `life_planner_open_${panel.id}`, {
+      title: panel.title, description: `Open the Life Planner ${panel.id} panel.`, annotations: readOnly,
+      _meta: { ui: { resourceUri: resource(panel.id), visibility: ['app'] }, 'openai/ui': { entrypoints: panel.entrypoints } },
+    }, async () => ({ content: [] }))
+  }
+
+  // The server only makes data-bearing panel calls available to the UI. The
+  // response metadata is delivered to the panel, outside model context.
+  registerAppTool(server, 'life_planner_panel_request', {
+    title: 'Life Planner panel request',
+    inputSchema: { route: z.string().max(500), body: z.unknown().optional() },
+    _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private' },
+  }, async ({ route, body }) => {
+    if (!/^[a-z][a-z0-9.\-]*(?:\?[^\r\n#]*)?$/.test(route) || /^(?:dev\.|session(?:\.|$)|habit\.beat(?:\?|$))/.test(route)) {
+      return { content: [], _meta: { response: { ok: false, error: 'Unsupported planner route' } } }
+    }
+    try {
+      return { content: [], _meta: { response: await request(route, body) } }
+    } catch {
+      return { content: [], _meta: { response: { ok: false, error: 'Local planner request failed' } } }
+    }
+  })
+
+  for (const [name, readOnlyHint] of Object.entries(STUDY_TOOLS)) {
+    const definition = tools.get(name)
+    if (!definition) continue
+    server.registerTool(name, {
+      description: 'Use only when the user is working in Life Planner. ' + definition.description,
+      inputSchema: z.fromJSONSchema(definition.parameters),
+      annotations: { readOnlyHint, destructiveHint: false, openWorldHint: false },
+    }, async (args) => modelText(await callStudy(name, args)))
+  }
+  server.registerTool('life_planner_study_groups', {
+    description: 'List task groups for a Life Planner study session and identify the courses to use.', annotations: readOnly,
+  }, () => requestForModel('study-groups'))
+  server.registerTool('life_planner_select_courses', {
+    description: 'Save the learner’s confirmed courses for the current study day in the selected group.',
+    inputSchema: { id: z.string(), taskIds: z.array(z.string()).max(100) },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, (args) => requestForModel('study-group.today', args))
+  server.registerTool('life_planner_course_round', {
+    description: 'Use for a grouped or shared course. Acquire a holder, continue that round with the same holder, then release. Use item IDs when picking and answer IDs when grading. Only add new knowledge in response to an explicit study request.',
+    inputSchema: {
+      groupId: z.string().optional(), taskId: z.string(),
+      operation: z.enum(['status', 'acquire', 'release', 'add', 'next', 'pick', 'answer', 'end-round', 'finish']),
+      holder: z.string().optional(), roundId: z.string().optional(), count: z.number().int().min(1).max(20).optional(),
+      payload: z.array(z.unknown()).max(100).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, (args) => requestForModel('study-group.chatgpt-course', args))
+  server.registerTool('life_planner_advice_input', {
+    description: 'Read the relevant planning and study summary only when the user explicitly asks to generate today’s Life Planner advice in this chat.',
+    annotations: readOnly,
+  }, async () => {
+    const result = await request('tip.chatgpt-input')
+    if (!result.ok) throw new Error(result.error)
+    return modelText(result.data)
+  })
+  server.registerTool('life_planner_advice_save', {
+    description: 'Save the requested ChatGPT daily advice to the local study panel. Reuse the day returned by life_planner_advice_input.',
+    inputSchema: { day: z.string(), text: z.string().min(1).max(6000) },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, async (args) => {
+    const result = await request('tip.chatgpt-save', args)
+    if (!result.ok) throw new Error(result.error)
+    return modelText({ saved: true, day: result.data.day })
+  })
+  server.registerTool('life_planner_correct_study_time', {
+    description: 'Correct recent ChatGPT study time using actual measured intervals or times given by the learner. Do not infer activity from chat length or message timestamps alone. Intervals use Unix milliseconds and cover at most two hours each within the preceding 24 hours.',
+    inputSchema: { action: z.enum(['add', 'remove']), evidence: z.enum(['measured', 'user']),
+      spans: z.array(z.object({ from: z.number().int(), to: z.number().int() })).min(1).max(32) },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, ({ action, spans }) => requestForModel('habit.chatgpt', { action, spans }))
+  return server
+}
+
+export async function runDesktopServer() {
+  const { activatePlanner } = await import(new URL('./planner/index.js', import.meta.url).href)
+  const background = desktopBackground(process.argv[1])
+  const planner = openPlannerHost(activatePlanner)
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    try { planner.close() } finally { background.close() }
+  }
+  const server = createDesktopServer({
+    ...planner,
+    request: async (method, body) => {
+      if (method === 'local.background') return { ok: true, data: body ? await background.configure(body) : background.status() }
+      return planner.request(method, body)
+    },
+    html: (id) => readFile(new URL(`./${id}.html`, import.meta.url), 'utf8'),
+  })
+  const transport = new StdioServerTransport()
+  try {
+    await server.connect(transport)
+    server.server.onclose = close
+    process.stdin.once('end', close)
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
+export async function runDesktopBackground() {
+  const background = desktopBackground(process.argv[1])
+  if (!background.heartbeat()) { background.close(); return }
+  const { activatePlanner } = await import(new URL('./planner/index.js', import.meta.url).href)
+  const planner = openPlannerHost(activatePlanner)
+  const stop = () => {
+    clearInterval(timer)
+    try { planner.close() } finally { background.close() }
+  }
+  const timer = setInterval(() => { if (!background.heartbeat()) stop() }, 4000)
+}

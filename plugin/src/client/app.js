@@ -21,50 +21,8 @@ return {
 
     // Apply the saved skin and the full appearance model before the first panel.
     seat('skin', () => applySkin(currentSkin()));
-    seat('appearance', () => {
-      const initial = loadAppearance();
-      applyAppearance(initial, { persist: false });
-      // Paint first, then warm the images in idle time: a 2 MB photo must never
-      // delay the panel. The second one follows the first.
-      const warm = () => {
-        hydrateBackgrounds(initial, ['planning'])
-          .then(() => {
-            if (currentAppearance() === initial) return hydrateBackgrounds(initial, ['study']);
-          })
-          .catch(() => {});
-      };
-      // The durable appearance lives on the host, so adopt it when it arrives.
-      const storedAppearance = api('ui')
-        .then((ui) => {
-          if (!ui) return;
-          setHostUi(ui);
-          restoreHostSkin(ui.activeSkin, ui.skinChoice);
-          const merged = loadAppearance();
-          applyAppearance(merged, { persist: false });
-          hydrateBackgrounds(merged).catch(() => {});
-        })
-        .catch(() => {});
-      // Read the stored images the same way the settings dialog does, so the
-      // background is live on boot instead of only after opening settings.
-      const syncBackgrounds = () =>
-        storedAppearance.then(() => api('background.info'))
-          .then((info) => {
-            if (!info) return;
-            setLegacyBackgroundAssets({
-              planning: info.assets?.planning || info.planning,
-              study: info.assets?.study || info.study,
-            });
-            migrateSkinProfiles();
-            const next = loadAppearance();
-            applyAppearance(next, { persist: false });
-            hydrateBackgrounds(next).catch(() => {});
-          })
-          .catch(() => {});
-      setTimeout(syncBackgrounds, 50);
-      setTimeout(syncBackgrounds, 900);
-      if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 1500 });
-      else setTimeout(warm, 200);
-    });
+    seat('appearance', initializePlannerAppearance);
+    if (typeof document !== 'undefined' && typeof ctx.effect === 'function') ctx.effect(watchSharedAppearance);
 
     const reminderTicker = typeof document !== 'undefined' ? startBackgroundReminders(t) : null;
     if (reminderTicker && typeof ctx.effect === 'function') {

@@ -54,7 +54,7 @@ function StudyProfilePanel({ t, advice }) {
   const field = (caption, key, attributes, tag) => dialogField(t(caption), {
     value: dialog.entry[key], onChange: update(key), disabled: busy, ...attributes,
   }, tag);
-  const origin = (source) => [t({ user: 'profileSourceUser', dsh: 'profileSourceDsh', external: 'profileSourceExternal' }[source.kind]), source.title]
+  const origin = (source) => [t({ user: 'profileSourceUser', dsh: 'profileSourceDsh', chatgpt: 'profileSourceChatGPT', external: 'profileSourceExternal' }[source.kind]), source.title]
     .filter(Boolean).join(' · ');
   const timestamp = (date) => toLocalInput(date).replace('T', ' ');
   const feedback = (message, isError) => message ? h('div', { className: isError ? 'lp-err' : 'lp-meta', role: isError ? 'alert' : 'status' }, message) : null;
@@ -104,8 +104,8 @@ function StudyProfilePanel({ t, advice }) {
     h(DialogDisclosure, { title: t('profileAccess') },
       h('p', { className: 'lp-meta lp-profile-text' }, t('profileAccessHint')),
       h('div', { className: 'lp-profile-grid' }, kinds.map((kind) => h('fieldset', { key: kind, className: 'lp-profile-grants' },
-        h('legend', null, label(kind)), ['advice', 'dsh'].map((consumer) => h('div', { key: consumer },
-          toggle(t(consumer === 'advice' ? 'profileAdvice' : 'profileDsh'), data.permissions[consumer]?.[kind],
+        h('legend', null, label(kind)), Object.entries({ advice: 'profileAdvice', dsh: 'profileDsh', chatgpt: 'profileChatGPT' }).map(([consumer, caption]) => h('div', { key: consumer },
+          toggle(t(caption), data.permissions[consumer]?.[kind],
             (enabled) => run('permission', { consumer, kind, enabled }))))))),
       data.workspaces.map((workspace) => h('fieldset', { key: workspace.id, className: 'lp-profile-grants' },
         h('legend', null, workspace.title || t('studyTabExternal')),

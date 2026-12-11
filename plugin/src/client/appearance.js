@@ -5,6 +5,43 @@ const SKIN_PROFILES_KEY = 'lpSkinProfiles.v2';
 const DEFAULT_SKIN_CHOICE = 'builtin:default';
 const APPEARANCE_AREAS = ['planning', 'study'];
 
+function initializePlannerAppearance() {
+  const initial = loadAppearance();
+  applyAppearance(initial, { persist: false });
+  const warm = () => hydrateBackgrounds(initial, ['planning'])
+    .then(() => {
+      if (currentAppearance() === initial) return hydrateBackgrounds(initial, ['study']);
+    })
+    .catch(() => {});
+  const storedAppearance = api('ui')
+    .then((ui) => {
+      if (!ui) return;
+      setHostUi(ui);
+      restoreHostSkin(ui.activeSkin, ui.skinChoice);
+      const merged = loadAppearance();
+      applyAppearance(merged, { persist: false });
+      hydrateBackgrounds(merged).catch(() => {});
+    })
+    .catch(() => {});
+  const syncBackgrounds = () => storedAppearance.then(() => api('background.info'))
+    .then((info) => {
+      if (!info) return;
+      setLegacyBackgroundAssets({
+        planning: info.assets?.planning || info.planning,
+        study: info.assets?.study || info.study,
+      });
+      migrateSkinProfiles();
+      const next = loadAppearance();
+      applyAppearance(next, { persist: false });
+      hydrateBackgrounds(next).catch(() => {});
+    })
+    .catch(() => {});
+  setTimeout(syncBackgrounds, 50);
+  setTimeout(syncBackgrounds, 900);
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 1500 });
+  else setTimeout(warm, 200);
+}
+
 // The artwork ships with the plugin, so every install starts with a background.
 const BUILTIN_BACKGROUND_URL = '/life-planner/api/background?area=default&v=1'
 
@@ -56,6 +93,44 @@ let HOST_UI = null;
 let legacyBackgroundAssets = {};
 let localSkinProfiles = {};
 let changedSkinProfiles = {};
+let skinSelectionSave = null;
+
+function watchSharedAppearance() {
+  let active = true;
+  let loading = false;
+  const hasEdits = () => Boolean(hostSaveTimer || skinSelectionSave || Object.keys(changedSkinProfiles).length);
+  const refresh = async () => {
+    if (loading || hasEdits() || document.visibilityState === 'hidden') return;
+    loading = true;
+    try {
+      if (!(await api('local.status')).shared || !active) return;
+      const ui = await api('ui', undefined, { fresh: true });
+      if (!ui || !active || hasEdits() || JSON.stringify(ui) === JSON.stringify(HOST_UI)) return;
+      const local = cachedAppearanceValue(SKIN_PROFILES_KEY);
+      if (ui.skinProfiles) {
+        localSkinProfiles = {};
+        try { localStorage.setItem(SKIN_PROFILES_KEY, JSON.stringify(ui.skinProfiles)); } catch {}
+      } else if (Object.keys(local).length) {
+        // Old hosts may supply only the legacy fields. The migration reads them once.
+        localSkinProfiles = local;
+      }
+      setHostUi(ui);
+      restoreHostSkin(ui.activeSkin, ui.skinChoice, true);
+      const next = loadAppearance();
+      applyAppearance(next, { persist: false });
+      await hydrateBackgrounds(next);
+    } catch {
+      // A disconnected peer leaves the last usable appearance in place.
+    } finally { loading = false; }
+  };
+  const timer = setInterval(refresh, 15000);
+  document.addEventListener('visibilitychange', refresh);
+  return () => {
+    active = false;
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', refresh);
+  };
+}
 
 function setHostUi(ui) {
   HOST_UI = ui && typeof ui === 'object' ? ui : null;
@@ -297,18 +372,8 @@ async function hydrateBackgrounds(appearance, onlyAreas) {
     const url = layer && layer.imageUrl;
     if (!url || layer.mode !== 'image') return { area, ok: true, skipped: true };
     if (BACKGROUND_SOURCES[area] === url && BACKGROUND_BLOBS[area]) return { area, ok: true, cached: true };
-    const absolute = (() => {
-      try {
-        const base = (typeof document !== 'undefined' && document.baseURI) || 'http://dsh.internal/'
-        return new URL(url, base).toString()
-      } catch {
-        return url
-      }
-    })()
     if (!BACKGROUND_PENDING[url]) {
-      BACKGROUND_PENDING[url] = fetch(absolute).then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
+      BACKGROUND_PENDING[url] = loadPlannerImage(url).then((blob) => {
         if (!blob || blob.size === 0) throw new Error('empty image');
         return blob;
       }).finally(() => { delete BACKGROUND_PENDING[url]; });
@@ -575,9 +640,7 @@ async function exportAppearance(name) {
   ));
   const assets = {};
   for (const url of urls) {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    assets[url] = await readImageData(await response.blob());
+    assets[url] = await readImageData(await loadPlannerImage(url));
   }
   return JSON.stringify({ version: 2, name, skin, appearance, assets }, null, 2);
 }

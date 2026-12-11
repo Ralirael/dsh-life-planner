@@ -47,6 +47,7 @@ function Panel(props) {
   const [error, setError] = React.useState('');
   const [draft, setDraft] = React.useState('');
   const [planText, setPlanText] = React.useState(cached && cached.snapshot ? cached.snapshot.plan.bodyMarkdown || '' : '');
+  const savedPlan = React.useRef(cached?.snapshot?.plan?.bodyMarkdown || '');
   const [busy, setBusy] = React.useState(false);
   const [editor, setEditor] = React.useState(null);
   const [settings, setSettings] = React.useState(cached ? cached.settings : null);
@@ -83,8 +84,11 @@ function Panel(props) {
       return api('snapshot', undefined, { fresh: !background }).then((data) => {
         if (generation !== snapshotGeneration.current) return data;
         setSnapshot(data);
+        const previousPlan = savedPlan.current;
+        savedPlan.current = data.plan.bodyMarkdown || '';
+        const incomingPlan = savedPlan.current;
+        setPlanText((current) => current === previousPlan ? incomingPlan : current);
         if (!background) {
-          setPlanText((current) => (current === '' ? data.plan.bodyMarkdown || '' : current));
           setError('');
         }
         writePlannerCache({ snapshot: data });
@@ -115,7 +119,7 @@ function Panel(props) {
   }, [tab, trash]);
 
   React.useEffect(() => {
-    if (typeof document === 'undefined' || !['board', 'tree', 'calendar'].includes(tab)) return undefined;
+    if (typeof document === 'undefined') return undefined;
     const refresh = () => {
       if (document.visibilityState !== 'hidden') reloadData(true).catch(() => {});
     };
