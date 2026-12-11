@@ -45,6 +45,19 @@ const patterns = [
 const skipExtensions = new Set(['.webp', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.zip'])
 const skipFiles = new Set(['privacy-scan.mjs'])
 
+function generatedNumericConstant(file, kind, value, context) {
+  if (!/^chatgpt-plugin[\\/]dist[\\/](?:(?:planning|study|permissions)\.html|server\.cjs)$/.test(file)) return false
+  if (kind === 'bank-card') {
+    return (value === '34028234663852886' && /float32:\[-34028234663852886e22,34028234663852886e22\]/.test(context)) ||
+      (value === '4028234663852886' && context.includes('3.4028234663852886e38')) ||
+      (['9223372036854775808', '9223372036854775807'].includes(value) &&
+        (context.includes('int64:[BigInt("-9223372036854775808"),BigInt("9223372036854775807")]') || context.includes(`${value}n`)))
+  }
+  return kind === 'landline' && ((/^0+$/.test(value) && context.includes('00000000-0000-0000-0000-000000000000')) ||
+    (value === '0123456789' && (context.includes('"0123456789ABCDEF"') ||
+      context.includes('"ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvxyz0123456789"'))))
+}
+
 const hits = []
 function walk(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -66,14 +79,14 @@ function walk(directory) {
       if (text.includes(needle)) hits.push({ file: relative(root, full), kind: 'extra', sample: needle })
     }
     for (const pattern of patterns) {
-      const match = text.match(pattern.test)
-      if (!match) continue
-      if (pattern.allow && pattern.allow.test(text.slice(Math.max(0, match.index - 20), match.index + 40))) continue
-      hits.push({
-        file: relative(root, full),
-        kind: pattern.name,
-        sample: text.slice(Math.max(0, match.index - 30), match.index + 60).replace(/\s+/g, ' '),
-      })
+      const file = relative(root, full)
+      for (const match of text.matchAll(new RegExp(pattern.test.source, pattern.test.flags + 'g'))) {
+        const context = text.slice(Math.max(0, match.index - 60), match.index + 80)
+        if (pattern.allow && pattern.allow.test(text.slice(Math.max(0, match.index - 20), match.index + 40))) continue
+        if (generatedNumericConstant(file, pattern.name, match[0], context)) continue
+        hits.push({ file, kind: pattern.name, sample: context.replace(/\s+/g, ' ') })
+        break
+      }
     }
   }
 }

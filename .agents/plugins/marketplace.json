@@ -1,0 +1,12 @@
+{
+  "name": "life-planner-local",
+  "interface": { "displayName": "Life Planner" },
+  "plugins": [
+    {
+      "name": "life-planner-desktop",
+      "source": { "source": "local", "path": "./chatgpt-plugin" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

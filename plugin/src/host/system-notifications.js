@@ -8,7 +8,11 @@ const SEND_TOAST = [
   '$appId = "electron.app.DeepSeek Harness"',
   '$startApps = @(Get-StartApps)',
   '$sender = $startApps | Where-Object AppID -eq $appId | Select-Object -First 1',
-  'if (-not $sender) {',
+  'if ($env:LP_NOTIFY_APP -eq "chatgpt") {',
+  '  $chatgptEntries = @($startApps | Where-Object { $_.Name -eq "ChatGPT" -and $_.AppID -like "OpenAI.*" })',
+  '  if ($chatgptEntries.Count -ne 1) { [Console]::Write("unregistered"); exit 0 }',
+  '  $sender = $chatgptEntries[0]',
+  '} elseif (-not $sender) {',
   '  $dshEntries = @($startApps | Where-Object Name -eq "DeepSeek Harness")',
   '  if ($dshEntries.Count -ne 1 -or -not $dshEntries[0].AppID) { [Console]::Write("unregistered"); exit 0 }',
   '  $sender = $dshEntries[0]',
@@ -33,7 +37,7 @@ const SEND_TOAST = [
 const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
   Buffer.from(SEND_TOAST, 'utf16le').toString('base64')]
 
-export function sendWindowsToast(title, body, start = spawn) {
+export function sendWindowsToast(title, body, start = spawn, app = 'dsh') {
   const scrub = (text) => String(text ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
   const root = process.env.SystemRoot || process.env.WINDIR
   const shell = root ? join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe'
@@ -43,7 +47,7 @@ export function sendWindowsToast(title, body, start = spawn) {
     try {
       child = start(shell, args, {
         stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10000,
-        env: { ...process.env, LP_NOTIFICATION: JSON.stringify({ title: scrub(title), body: scrub(body) }) },
+        env: { ...process.env, LP_NOTIFY_APP: app, LP_NOTIFICATION: JSON.stringify({ title: scrub(title), body: scrub(body) }) },
       })
     } catch {
       resolve(failed)

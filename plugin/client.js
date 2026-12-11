@@ -19,6 +19,7 @@ const DICTS = {
     profileEmpty: '暂无记录',
     profileSourceUser: '用户',
     profileSourceDsh: 'DSH 学习模式',
+    profileSourceChatGPT: 'ChatGPT 学习模式',
     profileSourceExternal: '外部 Agent',
     profileSelf: '用户自述',
     profileObserved: '学习观察',
@@ -31,6 +32,7 @@ const DICTS = {
     profileAccessHint: '画像保存在本机。授权今日建议后，相应摘要会用于 DeepSeek 生成建议。外部 Agent 可分别获准读取摘要或提交建议，建议由你确认后生效。',
     profileAdvice: '今日建议可读取摘要',
     profileDsh: 'DSH 学习模式可读取与维护',
+    profileChatGPT: 'ChatGPT 学习模式可读取与维护',
     profileRead: '读取摘要',
     profileSubmit: '提交更新',
     profileAdviceRefresh: '刷新今日建议',
@@ -96,6 +98,26 @@ const DICTS = {
     tipLocal: "本地综合建议",
     tipAutoGenerate: '自动生成今日建议',
     tipDeepSeek: "DeepSeek 今日建议",
+    tipChatGPT: "ChatGPT 今日建议",
+    localPlannerSync: "本机插件同步",
+    tabConversationPermissions: "对话权限",
+    conversationPermissionsHint: "权限默认关闭，修改只对所选对话生效。列表只显示已登记或用过插件的对话。",
+    conversationPermissionsEmpty: "还没有已登记的对话。在会话侧面板打开「对话权限」，或请 ChatGPT 登记当前对话。",
+    conversationEntry: "对话 {code}",
+    conversationName: "对话备注名",
+    "conversationScope_planning-read": "读取规划",
+    "conversationScope_planning-write": "编辑规划",
+    conversationScope_study: "学习工具",
+    conversationScope_profile: "学习画像",
+    conversationScope_advice: "今日建议",
+    "conversationScope_study-time": "修正学习时长",
+    localPlannerConflict: "检测到两套已有数据，暂时保留各自的数据。",
+    localPlannerShared: "已与另一端共用此电脑上的面板数据。",
+    localPlannerSolo: "正在使用本机数据，可独立运行。",
+    localPlannerBackground: "关闭应用后继续提醒",
+    localPlannerLogin: "登录系统时启动提醒",
+    localPlannerWorkerRunning: "后台程序正在运行",
+    localPlannerWorkerWaiting: "等待后台程序启动",
     tipRegion: "所在地区",
     tipRegionAuto: "自动识别",
     tipRegionHint: "例如：上海或 Shanghai，留空自动识别",
@@ -620,6 +642,7 @@ const DICTS = {
     profileEmpty: 'No entries yet',
     profileSourceUser: 'User',
     profileSourceDsh: 'DSH study mode',
+    profileSourceChatGPT: 'ChatGPT study mode',
     profileSourceExternal: 'External agent',
     profileSelf: 'Self-reported',
     profileObserved: 'Study observation',
@@ -632,6 +655,7 @@ const DICTS = {
     profileAccessHint: 'Profiles are stored locally. If authorized, Daily advice sends the corresponding summary to DeepSeek. External agents can be granted separate read and submission access. You review suggestions before they take effect.',
     profileAdvice: 'Daily advice can read summaries',
     profileDsh: 'DSH study mode can read and maintain',
+    profileChatGPT: 'ChatGPT study mode can read and maintain',
     profileRead: 'Read summaries',
     profileSubmit: 'Submit updates',
     profileAdviceRefresh: 'Refresh daily advice',
@@ -697,6 +721,26 @@ const DICTS = {
     tipLocal: "Local daily advice",
     tipAutoGenerate: 'Automatically generate daily advice',
     tipDeepSeek: "DeepSeek daily advice",
+    tipChatGPT: "ChatGPT daily advice",
+    localPlannerSync: "On-device sync",
+    tabConversationPermissions: "Chat permissions",
+    conversationPermissionsHint: "Permissions are off by default and apply to the selected chat. Only registered chats and chats that have used the plugin appear here.",
+    conversationPermissionsEmpty: "No chats have registered. Open Chat permissions from the chat side panel, or ask ChatGPT to register this chat.",
+    conversationEntry: "Chat {code}",
+    conversationName: "Chat label",
+    "conversationScope_planning-read": "Read plans",
+    "conversationScope_planning-write": "Edit plans",
+    conversationScope_study: "Study tools",
+    conversationScope_profile: "Learner profile",
+    conversationScope_advice: "Daily advice",
+    "conversationScope_study-time": "Correct study time",
+    localPlannerConflict: "Two existing data stores were found. Both have been kept separate.",
+    localPlannerShared: "Both plugins share this computer’s panel data.",
+    localPlannerSolo: "Using this computer’s own data independently.",
+    localPlannerBackground: "Keep reminders running when the app closes",
+    localPlannerLogin: "Start reminders at sign-in",
+    localPlannerWorkerRunning: "Background process is running",
+    localPlannerWorkerWaiting: "Waiting for the background process",
     tipRegion: "Region",
     tipRegionAuto: "Auto-detect",
     tipRegionHint: "For example: Shanghai. Leave blank for automatic detection.",
@@ -1729,6 +1773,11 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-settings-background+.lp-settings-background{border-top:1px solid var(--dsw-alias-border-l2);padding-top:12px;}
 .lp-settings-group .lp-field>span:first-child{display:block;min-height:1lh;}
 .lp-settings-group .lp-field>.lp-input,.lp-settings-group .lp-field>.lp-select{min-width:0;width:100%;}
+.lp-conversations-page>p:first-child{margin-block:0 14px;}
+.lp-conversations-list{display:grid;gap:12px;}
+.lp-conversations-heading,.lp-conversations-rename,.lp-conversations-scopes{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;}
+.lp-conversations-scopes{border:0;padding:8px 0 0;margin:0;}
+.lp-conversations-scopes label{display:inline-flex;align-items:center;gap:5px;}
 @media (prefers-reduced-motion: reduce){.lp-page *{transition:none !important;}}
 `;
 
@@ -1912,8 +1961,8 @@ function applySkin(name) {
   return selectedSkin;
 }
 
-function restoreHostSkin(name, choice) {
-  if (skinPreferenceChanged || !Object.hasOwn(SKINS, name)) return;
+function restoreHostSkin(name, choice, force = false) {
+  if ((!force && skinPreferenceChanged) || !Object.hasOwn(SKINS, name)) return;
   const builtin = `builtin:${name}`;
   const saved = typeof choice === 'string' && choice.startsWith('user:') && Object.hasOwn(userSkins(), choice.slice(5));
   const selected = saved ? choice : builtin;
@@ -1925,7 +1974,9 @@ function saveActiveSkin() {
   skinPreferenceChanged = true;
   const activeSkin = currentSkin();
   const skinChoice = currentSkinChoice();
-  return flushAppearanceSave({ activeSkin, skinChoice });
+  const saving = flushAppearanceSave({ activeSkin, skinChoice });
+  skinSelectionSave = saving;
+  return saving.finally(() => { if (skinSelectionSave === saving) skinSelectionSave = null; });
 }
 
 // ---- appearance.js ----
@@ -1935,6 +1986,43 @@ const SKIN_BACKGROUNDS_KEY = 'lpSkinBackgrounds.v1';
 const SKIN_PROFILES_KEY = 'lpSkinProfiles.v2';
 const DEFAULT_SKIN_CHOICE = 'builtin:default';
 const APPEARANCE_AREAS = ['planning', 'study'];
+
+function initializePlannerAppearance() {
+  const initial = loadAppearance();
+  applyAppearance(initial, { persist: false });
+  const warm = () => hydrateBackgrounds(initial, ['planning'])
+    .then(() => {
+      if (currentAppearance() === initial) return hydrateBackgrounds(initial, ['study']);
+    })
+    .catch(() => {});
+  const storedAppearance = api('ui')
+    .then((ui) => {
+      if (!ui) return;
+      setHostUi(ui);
+      restoreHostSkin(ui.activeSkin, ui.skinChoice);
+      const merged = loadAppearance();
+      applyAppearance(merged, { persist: false });
+      hydrateBackgrounds(merged).catch(() => {});
+    })
+    .catch(() => {});
+  const syncBackgrounds = () => storedAppearance.then(() => api('background.info'))
+    .then((info) => {
+      if (!info) return;
+      setLegacyBackgroundAssets({
+        planning: info.assets?.planning || info.planning,
+        study: info.assets?.study || info.study,
+      });
+      migrateSkinProfiles();
+      const next = loadAppearance();
+      applyAppearance(next, { persist: false });
+      hydrateBackgrounds(next).catch(() => {});
+    })
+    .catch(() => {});
+  setTimeout(syncBackgrounds, 50);
+  setTimeout(syncBackgrounds, 900);
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 1500 });
+  else setTimeout(warm, 200);
+}
 
 // The artwork ships with the plugin, so every install starts with a background.
 const BUILTIN_BACKGROUND_URL = '/life-planner/api/background?area=default&v=1'
@@ -1987,6 +2075,44 @@ let HOST_UI = null;
 let legacyBackgroundAssets = {};
 let localSkinProfiles = {};
 let changedSkinProfiles = {};
+let skinSelectionSave = null;
+
+function watchSharedAppearance() {
+  let active = true;
+  let loading = false;
+  const hasEdits = () => Boolean(hostSaveTimer || skinSelectionSave || Object.keys(changedSkinProfiles).length);
+  const refresh = async () => {
+    if (loading || hasEdits() || document.visibilityState === 'hidden') return;
+    loading = true;
+    try {
+      if (!(await api('local.status')).shared || !active) return;
+      const ui = await api('ui', undefined, { fresh: true });
+      if (!ui || !active || hasEdits() || JSON.stringify(ui) === JSON.stringify(HOST_UI)) return;
+      const local = cachedAppearanceValue(SKIN_PROFILES_KEY);
+      if (ui.skinProfiles) {
+        localSkinProfiles = {};
+        try { localStorage.setItem(SKIN_PROFILES_KEY, JSON.stringify(ui.skinProfiles)); } catch {}
+      } else if (Object.keys(local).length) {
+        // Old hosts may supply only the legacy fields. The migration reads them once.
+        localSkinProfiles = local;
+      }
+      setHostUi(ui);
+      restoreHostSkin(ui.activeSkin, ui.skinChoice, true);
+      const next = loadAppearance();
+      applyAppearance(next, { persist: false });
+      await hydrateBackgrounds(next);
+    } catch {
+      // A disconnected peer leaves the last usable appearance in place.
+    } finally { loading = false; }
+  };
+  const timer = setInterval(refresh, 15000);
+  document.addEventListener('visibilitychange', refresh);
+  return () => {
+    active = false;
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', refresh);
+  };
+}
 
 function setHostUi(ui) {
   HOST_UI = ui && typeof ui === 'object' ? ui : null;
@@ -2228,18 +2354,8 @@ async function hydrateBackgrounds(appearance, onlyAreas) {
     const url = layer && layer.imageUrl;
     if (!url || layer.mode !== 'image') return { area, ok: true, skipped: true };
     if (BACKGROUND_SOURCES[area] === url && BACKGROUND_BLOBS[area]) return { area, ok: true, cached: true };
-    const absolute = (() => {
-      try {
-        const base = (typeof document !== 'undefined' && document.baseURI) || 'http://dsh.internal/'
-        return new URL(url, base).toString()
-      } catch {
-        return url
-      }
-    })()
     if (!BACKGROUND_PENDING[url]) {
-      BACKGROUND_PENDING[url] = fetch(absolute).then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
+      BACKGROUND_PENDING[url] = loadPlannerImage(url).then((blob) => {
         if (!blob || blob.size === 0) throw new Error('empty image');
         return blob;
       }).finally(() => { delete BACKGROUND_PENDING[url]; });
@@ -2506,9 +2622,7 @@ async function exportAppearance(name) {
   ));
   const assets = {};
   for (const url of urls) {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    assets[url] = await readImageData(await response.blob());
+    assets[url] = await readImageData(await loadPlannerImage(url));
   }
   return JSON.stringify({ version: 2, name, skin, appearance, assets }, null, 2);
 }
@@ -3408,6 +3522,19 @@ const startBackgroundReminders = (t) => {
 const API_TIMEOUT_MS = 15000;
 const API_INFLIGHT = new Map();
 
+function confirmPlanner(message) {
+  return typeof window === 'undefined' || window.confirm(message);
+}
+
+async function loadPlannerImage(url) {
+  let source = url;
+  try { source = new URL(url, typeof document === 'undefined' ? 'http://dsh.internal/' : document.baseURI).href; }
+  catch { /* The fetch below reports an invalid URL. */ }
+  const response = await fetch(source);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
+}
+
 function api(method, body, { fresh = false, timeout = API_TIMEOUT_MS, retries = 2 } = {}) {
   const key = body === undefined && !fresh ? `GET ${method}` : '';
   if (key && API_INFLIGHT.has(key)) return API_INFLIGHT.get(key);
@@ -4284,7 +4411,7 @@ function queueStudyActivity(sessionId, from, to) {
   sendStudyActivity(sessionId, state);
 }
 
-function watchStudyActivity(sessionId, element) {
+function watchStudyActivity(sessionId, element, reportSpan = (from, to) => queueStudyActivity(sessionId, from, to)) {
   const now = Date.now();
   const clock = createStudyClock({
     now: Date.now,
@@ -4294,7 +4421,7 @@ function watchStudyActivity(sessionId, element) {
       const view = element();
       return Boolean(view?.checkVisibility?.({ visibilityProperty: true }) ?? view?.getClientRects().length);
     },
-    report: (from, to) => queueStudyActivity(sessionId, from, to),
+    report: reportSpan,
   });
   const activity = () => clock.activity();
   const stop = () => clock.stop();
@@ -5614,6 +5741,59 @@ function CalendarView(props) {
   );
 }
 
+// ---- views/conversation-permissions.js ----
+function ConversationPermissions({ t }) {
+  const [state, setState] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [editing, setEditing] = React.useState(null);
+  const [label, setLabel] = React.useState('');
+  const generation = React.useRef(0);
+  useVisibleRefresh((active) => {
+    if (busy) return;
+    const request = ++generation.current;
+    api('conversation.permissions', undefined, { fresh: true })
+      .then((data) => { if (active() && request === generation.current) { setState(data); setError(''); } })
+      .catch((failure) => { if (active() && request === generation.current) setError(failure.message); });
+  }, 6000, true, true);
+
+  const update = (input, closeEditor = false) => {
+    generation.current += 1;
+    setBusy(true);
+    setError('');
+    api('conversation.permissions', input).then((data) => {
+      setState(data);
+      if (closeEditor) setEditing(null);
+    }).catch((failure) => setError(failure.message)).finally(() => setBusy(false));
+  };
+  return h('div', { className: 'lp-body lp-conversations-page' },
+    h('p', { className: 'lp-meta' }, t('conversationPermissionsHint')),
+    error ? h('p', { className: 'lp-err', role: 'alert' }, error) : null,
+    state?.chats.length ? h('div', { className: 'lp-conversations-list' }, state.chats.map((chat) => {
+      const title = chat.label || t('conversationEntry').replace('{code}', chat.id.slice(0, 8));
+      return h('section', { key: chat.id, className: 'lp-card' },
+        h('div', { className: 'lp-conversations-heading' },
+          editing === chat.id ? h('form', { className: 'lp-conversations-rename', onSubmit: (event) => {
+            event.preventDefault();
+            update({ id: chat.id, label }, true);
+          } },
+            h('input', { className: 'lp-input', value: label, maxLength: 80, autoFocus: true, 'aria-label': t('conversationName'),
+              onChange: (event) => setLabel(event.target.value) }),
+            h('button', { className: 'lp-btn', type: 'submit', disabled: busy }, t('save')),
+            h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => setEditing(null) }, t('cancel'))) :
+            h(React.Fragment, null,
+              h('strong', null, title),
+              h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => { setLabel(chat.label); setEditing(chat.id); } }, t('rename'))),
+          h('span', { className: 'lp-meta' }, new Date(chat.lastUsed).toLocaleString())),
+        h('fieldset', { className: 'lp-conversations-scopes', 'aria-label': title, disabled: busy },
+          state.scopes.map((scope) => h('label', { key: scope },
+            h('input', { type: 'checkbox', checked: chat.granted.includes(scope), onChange: (event) => {
+              update({ id: chat.id, scope, enabled: event.target.checked });
+            } }), t(`conversationScope_${scope}`)))));
+    })) : h('div', { className: 'lp-empty' }, t(state ? 'conversationPermissionsEmpty' : 'loading')));
+}
+
 // ---- views/tree.js ----
 function TreeView(props) {
   const t = props.t;
@@ -6589,6 +6769,40 @@ const SETTINGS_NUMBERS = {
   longTermReminderHours: [0, 720], archiveAfterDays: [1, 3650], deleteAfterDays: [7, 3650],
 };
 
+function LocalPlannerSettings({ t }) {
+  const [status, setStatus] = React.useState(null);
+  const [background, setBackground] = React.useState(null);
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState('');
+  useVisibleRefresh((current) => {
+    api('local.status').then((data) => {
+      if (!current()) return;
+      setStatus(data);
+      if (data.host === 'chatgpt') api('local.background').then((value) => { if (current()) setBackground(value); }).catch(() => {});
+    }).catch(() => {});
+  }, 4000, true, true);
+  const change = (patch) => {
+    setPending(true);
+    setError('');
+    api('local.background', patch).then(setBackground).catch((failure) => setError(failure.message)).finally(() => setPending(false));
+  };
+  if (!status) return null;
+  return h('section', { className: 'lp-settings-group' },
+    h('h3', { className: 'lp-form-section' }, t('localPlannerSync')),
+    h('p', { className: 'lp-meta', role: 'status' }, t(status.conflict ? 'localPlannerConflict' : status.shared ? 'localPlannerShared' : 'localPlannerSolo')),
+    background && h('div', { className: 'lp-setting-grid' },
+      h('label', { className: 'lp-field' },
+        h('span', null, t('localPlannerBackground')),
+        h('input', { type: 'checkbox', checked: background.enabled, disabled: pending,
+          onChange: (event) => change({ enabled: event.target.checked }) })),
+      background.canStartOnLogin && h('label', { className: 'lp-field' },
+        h('span', null, t('localPlannerLogin')),
+        h('input', { type: 'checkbox', checked: background.startOnLogin, disabled: pending || !background.enabled,
+          onChange: (event) => change({ startOnLogin: event.target.checked }) }))),
+    background?.enabled && h('span', { className: 'lp-meta' }, t(background.running ? 'localPlannerWorkerRunning' : 'localPlannerWorkerWaiting')),
+    error && h('div', { className: 'lp-err', role: 'alert' }, error));
+}
+
 function SettingsModal(props) {
   const t = props.t;
   const [form, setForm] = React.useState(props.settings || {});
@@ -6932,10 +7146,10 @@ function SettingsModal(props) {
     if (!file) return;
     const owner = currentSkinChoice();
     readImageData(file).then((dataUrl) => api('background.set', { area, dataUrl, forPreset: true }))
-        .then((saved) => {
+        .then(async (saved) => {
           const layer = { mode: 'image', imageUrl: saved.url };
           const layers = { [area]: layer };
-          if (area === 'planning' && currentSkinChoice() === owner && window.confirm(t('bgSyncAsk'))) layers.study = layer;
+          if (area === 'planning' && currentSkinChoice() === owner && await confirmPlanner(t('bgSyncAsk'), t)) layers.study = layer;
           const next = updateSkinBackground(owner, layers);
           if (!next) return;
           return hydrateBackgrounds(next, Object.keys(layers)).then((result) => {
@@ -6969,7 +7183,7 @@ function SettingsModal(props) {
     hydrateBackgrounds(next).catch(() => {});
   };
 
-  const saveCurrentSkin = () => {
+  const saveCurrentSkin = async () => {
     const name = String(skinName || '').trim();
     if (!name) {
       setFeedback(t('skinNameRequired'));
@@ -6977,7 +7191,7 @@ function SettingsModal(props) {
     }
     try {
       const clean = Array.from(name).slice(0, 24).join('');
-      if (Object.hasOwn(userSkins(), clean) && !window.confirm(t('skinOverwrite'))) return;
+      if (Object.hasOwn(userSkins(), clean) && !await confirmPlanner(t('skinOverwrite'), t)) return;
       const saved = saveUserSkin(name);
       chooseSkin(`user:${saved}`);
       setSkinName('');
@@ -6988,9 +7202,9 @@ function SettingsModal(props) {
   };
 
 
-  const removeCurrentSkin = () => {
+  const removeCurrentSkin = async () => {
     const name = skinChoice.slice(5);
-    if (!window.confirm(t('skinDeleteConfirm').replace('{name}', name))) return;
+    if (!await confirmPlanner(t('skinDeleteConfirm').replace('{name}', name), t)) return;
     if (!deleteUserSkin(name)) return;
     chooseSkin(`builtin:${currentSkin()}`);
     setFeedback(t('skinDeleted'));
@@ -7260,6 +7474,7 @@ function SettingsModal(props) {
           h('button', { type: 'button', className: 'lp-btn-ghost', onClick: refreshNow, disabled: refreshingRegion || regionDraftChanged }, t('calendarRefreshNow')))),
       group('studyTipTitle',
         switchRow('tipAutoGenerate', 'settingsStudyAdviceHint', form.dailyAdvice !== false, (next) => set('dailyAdvice', next))),
+      h(LocalPlannerSettings, { t }),
       advanced('sectionData',
         h(
           'div',
@@ -7485,7 +7700,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.50`,
+      title: `${t('settings')} · v0.9.51-dev.0`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -7728,13 +7943,14 @@ function Panel(props) {
       clearTimeout(second);
     };
   }, []);
-  const [tab, setTab] = React.useState('calendar');
+  const [tab, setTab] = React.useState(props.initialTab || 'calendar');
   const [pageRef, scheme] = usePageScheme();
 
   const [snapshot, setSnapshot] = React.useState(cached ? cached.snapshot : null);
   const [error, setError] = React.useState('');
   const [draft, setDraft] = React.useState('');
   const [planText, setPlanText] = React.useState(cached && cached.snapshot ? cached.snapshot.plan.bodyMarkdown || '' : '');
+  const savedPlan = React.useRef(cached?.snapshot?.plan?.bodyMarkdown || '');
   const [busy, setBusy] = React.useState(false);
   const [editor, setEditor] = React.useState(null);
   const [settings, setSettings] = React.useState(cached ? cached.settings : null);
@@ -7771,8 +7987,11 @@ function Panel(props) {
       return api('snapshot', undefined, { fresh: !background }).then((data) => {
         if (generation !== snapshotGeneration.current) return data;
         setSnapshot(data);
+        const previousPlan = savedPlan.current;
+        savedPlan.current = data.plan.bodyMarkdown || '';
+        const incomingPlan = savedPlan.current;
+        setPlanText((current) => current === previousPlan ? incomingPlan : current);
         if (!background) {
-          setPlanText((current) => (current === '' ? data.plan.bodyMarkdown || '' : current));
           setError('');
         }
         writePlannerCache({ snapshot: data });
@@ -7803,7 +8022,7 @@ function Panel(props) {
   }, [tab, trash]);
 
   React.useEffect(() => {
-    if (typeof document === 'undefined' || !['board', 'tree', 'calendar'].includes(tab)) return undefined;
+    if (typeof document === 'undefined') return undefined;
     const refresh = () => {
       if (document.visibilityState !== 'hidden') reloadData(true).catch(() => {});
     };
@@ -8017,12 +8236,15 @@ function Panel(props) {
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'board'), onClick: () => setTab('board') }, t('tabBoard')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'plan'), onClick: () => setTab('plan') }, t('tabPlan')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'archive'), onClick: () => setTab('archive') }, t('tabArchive')),
+        props.conversationPermissions ? h('button', { className: 'lp-tab', 'data-active': String(tab === 'permissions'),
+          onClick: () => setTab('permissions') }, t('tabConversationPermissions')) : null,
       ),
       h('button', { className: 'lp-btn-ghost', onClick: () => setSettingsOpen('tags') }, t('settings')),
       h('button', { className: 'lp-btn-ghost', onClick: () => setEditor({ kind: 'task', title: '' }) }, t('newItem')),
     ),
     error ? h('div', { className: 'lp-err', style: { padding: '0 16px' } }, error) : null,
     !snapshot && !error ? h('div', { className: 'lp-meta', style: { padding: '10px 16px' } }, t('loading')) : null,
+    tab === 'permissions' && props.conversationPermissions ? h(ConversationPermissions, { t }) : null,
     tab === 'calendar'
       ? h(CalendarView, {
           t,
@@ -8379,8 +8601,8 @@ function ExternalStudyTab({ t, onReload }) {
     setForm(request);
     setPreview(details);
   });
-  const togglePermission = (folder, capability, enabled, confirmKey) => {
-    if (enabled || window.confirm(t(confirmKey))) {
+  const togglePermission = async (folder, capability, enabled, confirmKey) => {
+    if (enabled || await confirmPlanner(t(confirmKey), t)) {
       perform(() => api('external-study.permissions', { id: folder.id, capability, enabled: !enabled }).then(setFolders));
     }
   };
@@ -8453,8 +8675,8 @@ function ExternalStudyTab({ t, onReload }) {
               !folder.missing && h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                 onClick: () => refreshPreset(folder) }, t('studyExternalRefreshPreset')),
               h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
-                onClick: () => {
-                  if (window.confirm(t(folder.parentGroupId ? 'studyGroupReturnConfirm' : 'studyExternalDetachConfirm'))) {
+                onClick: async () => {
+                  if (await confirmPlanner(t(folder.parentGroupId ? 'studyGroupReturnConfirm' : 'studyExternalDetachConfirm'), t)) {
                     perform(() => (folder.parentGroupId
                       ? api('study-group.management', { id: folder.parentGroupId, taskId: folder.taskId, externalManagement: false })
                       : api('external-study.detach', { id: folder.id, groupId: folder.groupId })).then(afterChange));
@@ -8673,8 +8895,8 @@ function MistakeTab(props) {
       })
       .catch((err) => props.onError(err.message));
   };
-  const removeMistake = (item) => {
-    if (typeof window !== 'undefined' && !window.confirm(t('mistakeDeleteAsk'))) return Promise.resolve(false);
+  const removeMistake = async (item) => {
+    if (!await confirmPlanner(t('mistakeDeleteAsk'), t)) return false;
     return api('mistake.delete', { id: item.id })
       .then(() => props.onReload())
       .then(() => true)
@@ -9094,7 +9316,7 @@ function StudyOverview(props) {
       h('details', null,
         h('summary', null,
           h('strong', null, t('studyTipTitle')),
-          tip ? h('span', { className: 'lp-meta' }, t(tip.source === 'deepseek' ? 'tipDeepSeek' : 'tipLocal')) : null,
+          tip ? h('span', { className: 'lp-meta' }, t({ deepseek: 'tipDeepSeek', chatgpt: 'tipChatGPT' }[tip.source] || 'tipLocal')) : null,
           h('span', { className: 'lp-advice-excerpt' }, adviceExcerpt(adviceLines) || t('tipPending'))),
         h('div', { className: 'lp-advice-copy' }, ...adviceBlocks(adviceLines))),
       props.advice && h(StudyAdviceRefresh, { t, advice: props.advice })),
@@ -9703,9 +9925,9 @@ function StudyPlanTab(props) {
         h('button', {
           className: 'lp-btn-ghost lp-dialog-side-action',
           type: 'button',
-          onClick: () => {
+          onClick: async () => {
             const id = editingTask.id;
-            if (!window.confirm(t('studyTaskDeleteConfirm'))) return;
+            if (!await confirmPlanner(t('studyTaskDeleteConfirm'), t)) return;
             api('studytask.delete', { id })
               .then(() => {
                 setEditingTask(null);
@@ -9867,7 +10089,7 @@ function StudyProfilePanel({ t, advice }) {
   const field = (caption, key, attributes, tag) => dialogField(t(caption), {
     value: dialog.entry[key], onChange: update(key), disabled: busy, ...attributes,
   }, tag);
-  const origin = (source) => [t({ user: 'profileSourceUser', dsh: 'profileSourceDsh', external: 'profileSourceExternal' }[source.kind]), source.title]
+  const origin = (source) => [t({ user: 'profileSourceUser', dsh: 'profileSourceDsh', chatgpt: 'profileSourceChatGPT', external: 'profileSourceExternal' }[source.kind]), source.title]
     .filter(Boolean).join(' · ');
   const timestamp = (date) => toLocalInput(date).replace('T', ' ');
   const feedback = (message, isError) => message ? h('div', { className: isError ? 'lp-err' : 'lp-meta', role: isError ? 'alert' : 'status' }, message) : null;
@@ -9917,8 +10139,8 @@ function StudyProfilePanel({ t, advice }) {
     h(DialogDisclosure, { title: t('profileAccess') },
       h('p', { className: 'lp-meta lp-profile-text' }, t('profileAccessHint')),
       h('div', { className: 'lp-profile-grid' }, kinds.map((kind) => h('fieldset', { key: kind, className: 'lp-profile-grants' },
-        h('legend', null, label(kind)), ['advice', 'dsh'].map((consumer) => h('div', { key: consumer },
-          toggle(t(consumer === 'advice' ? 'profileAdvice' : 'profileDsh'), data.permissions[consumer]?.[kind],
+        h('legend', null, label(kind)), Object.entries({ advice: 'profileAdvice', dsh: 'profileDsh', chatgpt: 'profileChatGPT' }).map(([consumer, caption]) => h('div', { key: consumer },
+          toggle(t(caption), data.permissions[consumer]?.[kind],
             (enabled) => run('permission', { consumer, kind, enabled }))))))),
       data.workspaces.map((workspace) => h('fieldset', { key: workspace.id, className: 'lp-profile-grants' },
         h('legend', null, workspace.title || t('studyTabExternal')),
@@ -10094,9 +10316,9 @@ function ShelfTab(props) {
                   'button',
                   {
                     className: 'lp-btn-ghost',
-                    onClick: (event) => {
+                    onClick: async (event) => {
                       event.stopPropagation();
-                      if (typeof window !== 'undefined' && !window.confirm(t('shelfDeleteAsk'))) return;
+                      if (!await confirmPlanner(t('shelfDeleteAsk'), t)) return;
                       api('shelf.delete', { id: item.id })
                         .then(props.onReload)
                         .catch((err) => props.onError(err.message));
@@ -10321,50 +10543,8 @@ return {
 
     // Apply the saved skin and the full appearance model before the first panel.
     seat('skin', () => applySkin(currentSkin()));
-    seat('appearance', () => {
-      const initial = loadAppearance();
-      applyAppearance(initial, { persist: false });
-      // Paint first, then warm the images in idle time: a 2 MB photo must never
-      // delay the panel. The second one follows the first.
-      const warm = () => {
-        hydrateBackgrounds(initial, ['planning'])
-          .then(() => {
-            if (currentAppearance() === initial) return hydrateBackgrounds(initial, ['study']);
-          })
-          .catch(() => {});
-      };
-      // The durable appearance lives on the host, so adopt it when it arrives.
-      const storedAppearance = api('ui')
-        .then((ui) => {
-          if (!ui) return;
-          setHostUi(ui);
-          restoreHostSkin(ui.activeSkin, ui.skinChoice);
-          const merged = loadAppearance();
-          applyAppearance(merged, { persist: false });
-          hydrateBackgrounds(merged).catch(() => {});
-        })
-        .catch(() => {});
-      // Read the stored images the same way the settings dialog does, so the
-      // background is live on boot instead of only after opening settings.
-      const syncBackgrounds = () =>
-        storedAppearance.then(() => api('background.info'))
-          .then((info) => {
-            if (!info) return;
-            setLegacyBackgroundAssets({
-              planning: info.assets?.planning || info.planning,
-              study: info.assets?.study || info.study,
-            });
-            migrateSkinProfiles();
-            const next = loadAppearance();
-            applyAppearance(next, { persist: false });
-            hydrateBackgrounds(next).catch(() => {});
-          })
-          .catch(() => {});
-      setTimeout(syncBackgrounds, 50);
-      setTimeout(syncBackgrounds, 900);
-      if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 1500 });
-      else setTimeout(warm, 200);
-    });
+    seat('appearance', initializePlannerAppearance);
+    if (typeof document !== 'undefined' && typeof ctx.effect === 'function') ctx.effect(watchSharedAppearance);
 
     const reminderTicker = typeof document !== 'undefined' ? startBackgroundReminders(t) : null;
     if (reminderTicker && typeof ctx.effect === 'function') {

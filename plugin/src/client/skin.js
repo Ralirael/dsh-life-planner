@@ -512,6 +512,11 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-settings-background+.lp-settings-background{border-top:1px solid var(--dsw-alias-border-l2);padding-top:12px;}
 .lp-settings-group .lp-field>span:first-child{display:block;min-height:1lh;}
 .lp-settings-group .lp-field>.lp-input,.lp-settings-group .lp-field>.lp-select{min-width:0;width:100%;}
+.lp-conversations-page>p:first-child{margin-block:0 14px;}
+.lp-conversations-list{display:grid;gap:12px;}
+.lp-conversations-heading,.lp-conversations-rename,.lp-conversations-scopes{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;}
+.lp-conversations-scopes{border:0;padding:8px 0 0;margin:0;}
+.lp-conversations-scopes label{display:inline-flex;align-items:center;gap:5px;}
 @media (prefers-reduced-motion: reduce){.lp-page *{transition:none !important;}}
 `;
 

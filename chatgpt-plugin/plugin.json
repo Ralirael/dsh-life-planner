@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "life-planner-desktop",
+  "version": "0.1.0",
+  "description": "Local planning and study panels with shared DSH Life Planner data.",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "Life Planner",
+        "shortDescription": "任务规划与学习工作区",
+        "category": "Productivity"
+      }
+    }
+  }
+}

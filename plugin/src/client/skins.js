@@ -168,8 +168,8 @@ function applySkin(name) {
   return selectedSkin;
 }
 
-function restoreHostSkin(name, choice) {
-  if (skinPreferenceChanged || !Object.hasOwn(SKINS, name)) return;
+function restoreHostSkin(name, choice, force = false) {
+  if ((!force && skinPreferenceChanged) || !Object.hasOwn(SKINS, name)) return;
   const builtin = `builtin:${name}`;
   const saved = typeof choice === 'string' && choice.startsWith('user:') && Object.hasOwn(userSkins(), choice.slice(5));
   const selected = saved ? choice : builtin;
@@ -181,5 +181,7 @@ function saveActiveSkin() {
   skinPreferenceChanged = true;
   const activeSkin = currentSkin();
   const skinChoice = currentSkinChoice();
-  return flushAppearanceSave({ activeSkin, skinChoice });
+  const saving = flushAppearanceSave({ activeSkin, skinChoice });
+  skinSelectionSave = saving;
+  return saving.finally(() => { if (skinSelectionSave === saving) skinSelectionSave = null; });
 }

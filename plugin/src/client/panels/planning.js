@@ -40,13 +40,14 @@ function Panel(props) {
       clearTimeout(second);
     };
   }, []);
-  const [tab, setTab] = React.useState('calendar');
+  const [tab, setTab] = React.useState(props.initialTab || 'calendar');
   const [pageRef, scheme] = usePageScheme();
 
   const [snapshot, setSnapshot] = React.useState(cached ? cached.snapshot : null);
   const [error, setError] = React.useState('');
   const [draft, setDraft] = React.useState('');
   const [planText, setPlanText] = React.useState(cached && cached.snapshot ? cached.snapshot.plan.bodyMarkdown || '' : '');
+  const savedPlan = React.useRef(cached?.snapshot?.plan?.bodyMarkdown || '');
   const [busy, setBusy] = React.useState(false);
   const [editor, setEditor] = React.useState(null);
   const [settings, setSettings] = React.useState(cached ? cached.settings : null);
@@ -83,8 +84,11 @@ function Panel(props) {
       return api('snapshot', undefined, { fresh: !background }).then((data) => {
         if (generation !== snapshotGeneration.current) return data;
         setSnapshot(data);
+        const previousPlan = savedPlan.current;
+        savedPlan.current = data.plan.bodyMarkdown || '';
+        const incomingPlan = savedPlan.current;
+        setPlanText((current) => current === previousPlan ? incomingPlan : current);
         if (!background) {
-          setPlanText((current) => (current === '' ? data.plan.bodyMarkdown || '' : current));
           setError('');
         }
         writePlannerCache({ snapshot: data });
@@ -115,7 +119,7 @@ function Panel(props) {
   }, [tab, trash]);
 
   React.useEffect(() => {
-    if (typeof document === 'undefined' || !['board', 'tree', 'calendar'].includes(tab)) return undefined;
+    if (typeof document === 'undefined') return undefined;
     const refresh = () => {
       if (document.visibilityState !== 'hidden') reloadData(true).catch(() => {});
     };
@@ -329,12 +333,15 @@ function Panel(props) {
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'board'), onClick: () => setTab('board') }, t('tabBoard')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'plan'), onClick: () => setTab('plan') }, t('tabPlan')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'archive'), onClick: () => setTab('archive') }, t('tabArchive')),
+        props.conversationPermissions ? h('button', { className: 'lp-tab', 'data-active': String(tab === 'permissions'),
+          onClick: () => setTab('permissions') }, t('tabConversationPermissions')) : null,
       ),
       h('button', { className: 'lp-btn-ghost', onClick: () => setSettingsOpen('tags') }, t('settings')),
       h('button', { className: 'lp-btn-ghost', onClick: () => setEditor({ kind: 'task', title: '' }) }, t('newItem')),
     ),
     error ? h('div', { className: 'lp-err', style: { padding: '0 16px' } }, error) : null,
     !snapshot && !error ? h('div', { className: 'lp-meta', style: { padding: '10px 16px' } }, t('loading')) : null,
+    tab === 'permissions' && props.conversationPermissions ? h(ConversationPermissions, { t }) : null,
     tab === 'calendar'
       ? h(CalendarView, {
           t,
