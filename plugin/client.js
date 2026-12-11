@@ -11,6 +11,47 @@ window.__ModuleLoader__.load({
 // i18n.js — dictionaries for both locales; edit only the strings here.
 const DICTS = {
   zh: {
+    profileTitle: '学习画像',
+    profileLong: '长期画像',
+    profileRecent: '近期画像',
+    profileAdd: '添加记录',
+    profileClear: '清除画像',
+    profileEmpty: '暂无记录',
+    profileSourceUser: '用户',
+    profileSourceDsh: 'DSH 学习模式',
+    profileSourceExternal: '外部 Agent',
+    profileSelf: '用户自述',
+    profileObserved: '学习观察',
+    profileObservationDate: '观察日期',
+    profileUpdated: '更新于',
+    profileEvidence: '依据',
+    profilePending: '待确认的画像建议',
+    profileReview: '核对建议',
+    profileAccess: '画像使用权限',
+    profileAccessHint: '画像保存在本机。授权今日建议后，相应摘要会用于 DeepSeek 生成建议。外部 Agent 可分别获准读取摘要或提交建议，建议由你确认后生效。',
+    profileAdvice: '今日建议可读取摘要',
+    profileDsh: 'DSH 学习模式可读取与维护',
+    profileRead: '读取摘要',
+    profileSubmit: '提交更新',
+    profileAdviceRefresh: '刷新今日建议',
+    profileAdviceRefreshed: '今日建议已刷新。',
+    profileAdviceRefreshing: '正在刷新建议…',
+    profileAdviceLocal: '本地建议已更新，当前未连接 DeepSeek。',
+    profileAdviceUnchanged: '当前未连接 DeepSeek，已保留原建议。',
+    profileAdviceFailed: 'DeepSeek 未能生成新建议，仍可查看当前建议。',
+    profileAdviceCancelled: '本次刷新已结束，仍可查看当前建议。',
+    profileAdviceError: '未能读取刷新结果，请稍后查看今日建议。',
+    profileExisting: '当前记录',
+    profileProposed: '原建议',
+    profileTopic: '主题',
+    profileText: '画像内容',
+    profileBasis: '信息类型',
+    profileReject: '拒绝',
+    profileAccept: '接受修改',
+    profileDeleteConfirm: '删除「{name}」及同主题的待确认建议？',
+    profileClearConfirm: '清除这一类画像的所有记录和待确认建议？',
+    profileStale: '画像已更新。请关闭此窗口，重新打开并核对最新内容。',
+    profileUnconfirmed: '待确认',
     studyStatusManaged: '完成状态由学习进度管理',
     studyDoubleClick: '双击打开设置',
     studyNoSubjectLink: '未关联科目',
@@ -53,6 +94,7 @@ const DICTS = {
     habitNoTime: "进入学习模式对话并保持窗口活动后，会记录使用时长。",
     tipPending: "今日建议正在准备",
     tipLocal: "本地综合建议",
+    tipAutoGenerate: '自动生成今日建议',
     tipDeepSeek: "DeepSeek 今日建议",
     tipRegion: "所在地区",
     tipRegionAuto: "自动识别",
@@ -102,7 +144,7 @@ const DICTS = {
     calendarRefreshHint: "可随时手动更新日历天气与生活建议。",
     calendarRefreshOnSave: "先保存此处改动。更改地区会立即刷新日历和学习建议。",
     calendarRefreshNow: "立即刷新",
-    settingsStudyAdviceHint: "每天凌晨 4 点更新；手动更改地区时，用新地区重新生成一次。",
+    settingsStudyAdviceHint: '开启后每天凌晨 4 点自动生成，更改地区时也会更新。你可以在今日学习中随时手动刷新。',
     settingsNotifyWindows: "提醒时段与频率",
     settingsNotifyLead: "提前提醒",
     notifyPermission_granted: "已允许",
@@ -223,9 +265,10 @@ const DICTS = {
     timePlanTitle: '本周学习时间规划',
     timePlanTotal: '合计',
     timePlanActual: '实际',
-    timePlanAgentHint: '这份时间表由学习模式对话根据你的实际学习记录自动规划，无需手动填写',
+    timePlanAgentHint: '学习 Agent 可以根据学习记录调整本周时间规划。',
     timePlanLoading: '正在读取本周规划…',
     habitRecent: '最近学习记录',
+    habitNoRecords: '近期暂无学习时长记录。',
     studySubjects: '科目',
     studyNoSubject: '还没有科目',
     studyExam: '考试',
@@ -374,12 +417,15 @@ const DICTS = {
     forceComplete: '仍要标记完成吗？',
     forceCompleteTitle: '无法完成',
     deletedHint: '已删除',
-    freqLabel: '重复',
-    freqNone: '不重复',
+    freqLabel: '周期提醒',
+    freqNone: '默认提醒',
     freqDaily: '每天',
     freqWeekly: '每周',
     freqMonthly: '每月',
-    undoHint: '点击这条提醒可撤销（5 分钟内有效）',
+    trashTitle: '回收站',
+    trashHint: '删除后 5 分钟内可撤销',
+    trashUndo: '撤销删除',
+    trashEmpty: '没有待撤销的任务。',
     notifyShort: '近期任务提醒',
     notifyLong: '长期计划提醒',
     noDueDate: '无截止日期',
@@ -566,6 +612,47 @@ const DICTS = {
     wd6: '日',
   },
   en: {
+    profileTitle: 'Learner profile',
+    profileLong: 'Long-term profile',
+    profileRecent: 'Recent profile',
+    profileAdd: 'Add entry',
+    profileClear: 'Clear profile',
+    profileEmpty: 'No entries yet',
+    profileSourceUser: 'User',
+    profileSourceDsh: 'DSH study mode',
+    profileSourceExternal: 'External agent',
+    profileSelf: 'Self-reported',
+    profileObserved: 'Study observation',
+    profileObservationDate: 'Observation date',
+    profileUpdated: 'Updated',
+    profileEvidence: 'Evidence',
+    profilePending: 'Profile suggestions awaiting review',
+    profileReview: 'Review suggestion',
+    profileAccess: 'Profile permissions',
+    profileAccessHint: 'Profiles are stored locally. If authorized, Daily advice sends the corresponding summary to DeepSeek. External agents can be granted separate read and submission access. You review suggestions before they take effect.',
+    profileAdvice: 'Daily advice can read summaries',
+    profileDsh: 'DSH study mode can read and maintain',
+    profileRead: 'Read summaries',
+    profileSubmit: 'Submit updates',
+    profileAdviceRefresh: 'Refresh daily advice',
+    profileAdviceRefreshed: 'Daily advice refreshed.',
+    profileAdviceRefreshing: 'Refreshing advice…',
+    profileAdviceLocal: 'Local advice updated. DeepSeek is currently unavailable.',
+    profileAdviceUnchanged: 'DeepSeek is currently unavailable. The previous advice is still available.',
+    profileAdviceFailed: 'DeepSeek could not generate new advice. The current advice is still available.',
+    profileAdviceCancelled: 'Refresh ended. The current advice is still available.',
+    profileAdviceError: 'The refresh result could not be read. Check Daily advice again shortly.',
+    profileExisting: 'Current entry',
+    profileProposed: 'Original suggestion',
+    profileTopic: 'Topic',
+    profileText: 'Profile entry',
+    profileBasis: 'Information type',
+    profileReject: 'Reject',
+    profileAccept: 'Accept changes',
+    profileDeleteConfirm: 'Delete “{name}” and pending suggestions on this topic?',
+    profileClearConfirm: 'Clear all entries and pending suggestions for this profile?',
+    profileStale: 'The profile has changed. Close this window and reopen it to check the latest entry.',
+    profileUnconfirmed: 'Needs confirmation',
     studyStatusManaged: 'Completion follows study progress',
     studyDoubleClick: 'Double-click to open settings',
     studyNoSubjectLink: 'No subject',
@@ -608,6 +695,7 @@ const DICTS = {
     habitNoTime: "Time is recorded while a study conversation is open and the window is active.",
     tipPending: "Preparing today’s advice",
     tipLocal: "Local daily advice",
+    tipAutoGenerate: 'Automatically generate daily advice',
     tipDeepSeek: "DeepSeek daily advice",
     tipRegion: "Region",
     tipRegionAuto: "Auto-detect",
@@ -657,7 +745,7 @@ const DICTS = {
     calendarRefreshHint: "You can refresh calendar weather and life tips at any time.",
     calendarRefreshOnSave: "Save these changes first. A new location refreshes calendar and study advice immediately.",
     calendarRefreshNow: "Refresh now",
-    settingsStudyAdviceHint: "Updates at 4 am. Entering a new region triggers one update using that region.",
+    settingsStudyAdviceHint: 'When enabled, generates advice at 4 am and after a region change. You can refresh manually in Today at any time.',
     settingsNotifyWindows: "Reminder windows & frequency",
     settingsNotifyLead: "Advance reminders",
     notifyPermission_granted: "Allowed",
@@ -778,9 +866,10 @@ const DICTS = {
     timePlanTitle: 'This week’s study time',
     timePlanTotal: 'Total',
     timePlanActual: 'Actual',
-    timePlanAgentHint: 'This timetable is planned by your study conversation from real study time; there is nothing to fill in',
+    timePlanAgentHint: 'Study agents can adjust this week’s plan using your study records.',
     timePlanLoading: 'Loading this week…',
     habitRecent: 'Recent study',
+    habitNoRecords: 'No recent study time recorded.',
     studySubjects: 'Subjects',
     studyNoSubject: 'No subjects yet',
     studyExam: 'Exam',
@@ -929,12 +1018,15 @@ const DICTS = {
     forceComplete: 'Mark it done anyway?',
     forceCompleteTitle: 'Cannot complete yet',
     deletedHint: 'Deleted',
-    freqLabel: 'Repeat',
-    freqNone: 'No repeat',
+    freqLabel: 'Recurring reminder',
+    freqNone: 'Default reminders',
     freqDaily: 'Daily',
     freqWeekly: 'Weekly',
     freqMonthly: 'Monthly',
-    undoHint: 'Click to undo (within 5 minutes)',
+    trashTitle: 'Trash',
+    trashHint: 'Deleted tasks can be restored within 5 minutes',
+    trashUndo: 'Undo deletion',
+    trashEmpty: 'No tasks available to restore.',
     notifyShort: 'Upcoming reminder',
     notifyLong: 'Long-term reminder',
     noDueDate: 'no due date',
@@ -1159,17 +1251,15 @@ const CSS = `
 .lp-cell[data-dim="true"]{border-right-color:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);border-bottom-color:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);}
 .lp-cell[data-dim="true"] .lp-num,
 .lp-cell[data-dim="true"] .lp-cell-title,
-.lp-cell[data-dim="true"] .lp-cell-more,
 .lp-cell[data-dim="true"] .lp-count{opacity:.5;}
 .lp-cell[data-selected="true"]{background:var(--dsw-alias-bg-layer-2);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent);}
 .lp-cell[data-selected="true"] .lp-cell-title{color:var(--dsw-alias-label-primary);}
 .lp-cell[data-today="true"]{box-shadow:inset 0 0 0 2px var(--dsw-alias-brand-primary);}
 .lp-cell:hover{background:var(--dsw-alias-bg-layer-1);background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);}
-.lp-cell-top{display:flex;align-items:center;justify-content:space-between;gap:4px;}
+.lp-cell-top{display:flex;align-items:center;justify-content:space-between;gap:4px;flex:none;}
 .lp-num{font-size:var(--lp-cal-fs,12px);font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);}
 .lp-count{font-size:var(--lp-cal-fs,12px);line-height:1;padding:2px 5px;border-radius:999px;background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);}
-.lp-cell-title{font-size:var(--lp-cal-fs,12px);color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;}
-.lp-cell-more{font-size:var(--lp-cal-fs,12px);color:var(--dsw-alias-label-secondary);}
+.lp-cell-title{flex:none;min-width:0;font-size:var(--lp-cal-fs,12px);color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;}
 .lp-weekcell{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0;border-radius:8px;border:1px solid transparent;cursor:pointer;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;}
 .lp-weekcell[data-today="true"]{border-color:var(--dsw-alias-brand-primary);}
 .lp-weekcell[data-selected="true"]{background:var(--dsw-alias-bg-layer-2);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 20%,transparent);}
@@ -1274,6 +1364,39 @@ const CSS = `
 }
 .lp-study .lp-tree-row{min-height:var(--lp-row);padding:4px 8px;border-color:transparent;border-radius:var(--lp-r-sm);gap:var(--lp-gap);}
 .lp-study .lp-tree-row:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent);border-color:transparent;}
+.lp-profile-panel,.lp-profile-fields{display:grid;gap:var(--lp-gap,8px);}
+.lp-profile-grid{display:grid;gap:var(--lp-gap,8px);grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));}
+.lp-profile-heading{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;}
+.lp-profile-heading>h3,.lp-profile-heading>strong{margin:0 auto 0 0;min-width:0;overflow-wrap:anywhere;}
+.lp-profile-entry{padding-block:8px;border-top:1px solid var(--lp-workspace-line,var(--dsw-alias-border-l2));}
+.lp-profile-text{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;}
+.lp-profile-grants{min-width:0;margin:0;padding:6px 8px;border:1px solid var(--lp-workspace-line,var(--dsw-alias-border-l2));border-radius:var(--lp-r-sm,6px);}
+.lp-profile-check{display:inline-flex;align-items:center;gap:5px;padding:4px;}
+.lp-page .lp-study-habits{display:grid;align-content:start;gap:var(--lp-layout-gap,12px);}
+.lp-study-habits .lp-study-section{padding:var(--lp-layout-gap,12px);border-radius:var(--lp-r-lg);}
+.lp-study-habits :is(.lp-card-title,.lp-profile-panel>.lp-section){margin:0;font-size:var(--lp-title-fs,15px);}
+.lp-study-habits .lp-profile-panel>.lp-section{padding:0;border:0;color:inherit;font-weight:600;}
+.lp-study-habits .lp-meta,.lp-study-advice-action .lp-meta{white-space:normal;overflow-wrap:anywhere;}
+.lp-habit-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:var(--lp-gap,8px);margin:0;}
+.lp-habit-metrics>div{display:grid;align-content:start;gap:3px;padding:8px 10px;background:var(--lp-workspace-muted);border-radius:var(--lp-r-sm);}
+.lp-habit-metrics dd{margin:0;font-size:var(--lp-title-fs,15px);font-weight:600;font-variant-numeric:tabular-nums;}
+.lp-habit-heading,.lp-habit-summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px var(--lp-gap,8px);}
+.lp-habit-heading{justify-content:space-between;}
+.lp-habit-summary{font-variant-numeric:tabular-nums;}
+.lp-study-habits .lp-habit-note{margin:0;line-height:1.5;text-wrap:pretty;}
+.lp-study-habits .lp-habit-week{grid-template-columns:repeat(auto-fit,minmax(min(100%,108px),1fr));margin:0;}
+.lp-habit-week .lp-week-day{padding:8px;border-radius:var(--lp-r-sm);font-variant-numeric:tabular-nums;}
+.lp-habit-week [aria-current="date"]{border-color:var(--lp-workspace-accent,var(--dsw-alias-brand-primary));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,transparent);}
+.lp-timetable-day{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 6px;}
+.lp-habit-history{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:var(--lp-layout-gap,12px);}
+.lp-habit-list{margin:0;padding:0;list-style:none;}
+.lp-habit-row{display:flex;align-items:center;min-width:0;gap:var(--lp-gap,8px);padding:6px 0;font-variant-numeric:tabular-nums;}
+.lp-habit-row+.lp-habit-row{border-block-start:1px solid var(--lp-workspace-line,var(--dsw-alias-border-l2));}
+.lp-habit-session{flex:1;min-width:0;overflow-wrap:anywhere;}
+.lp-habit-duration{white-space:nowrap;}
+.lp-habit-track{flex:1;min-width:16px;background:var(--lp-workspace-muted);height:6px;border-radius:4px;}
+.lp-habit-track .lp-bar{height:100%;}
+.lp-study-habits .lp-empty{margin:0;min-height:0;white-space:normal;}
 .lp-study-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin-top:8px;}
 /* Mistakes must never be clipped or push the panel sideways. */
 .lp-mistake-grid{--lp-mistake-gap:var(--lp-layout-gap,12px);gap:var(--lp-mistake-gap);grid-template-columns:repeat(auto-fit,minmax(max(min(260px,100%),calc((100% + var(--lp-mistake-gap))/var(--lp-mistake-cols,6) - var(--lp-mistake-gap))),1fr));}
@@ -1406,11 +1529,23 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-longterm{margin-top:26px;}
 .lp-err{color:var(--dsw-alias-state-error-primary);font-size:var(--lp-fs-sm,12px);margin:8px 0;}
 .lp-feedback{color:var(--dsw-alias-brand-primary);margin:8px 0;font-size:var(--lp-fs-sm,12px);}
-.lp-notices{position:absolute;right:16px;top:64px;z-index:30;display:flex;flex-direction:column;gap:6px;max-width:340px;}
-.lp-notice{padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:var(--lp-fs,13px);cursor:pointer;}
-.lp-notice:hover{background:var(--dsw-alias-bg-layer-2);background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);}
-.lp-notice-title{font-weight:600;font-size:var(--lp-fs-sm,12px);margin-bottom:2px;}
-.lp-notice-body{font-size:var(--lp-fs-sm,12px);color:var(--dsw-alias-label-secondary);}
+.lp-notices{position:absolute;right:16px;top:64px;z-index:30;display:flex;flex-direction:column;gap:6px;max-width:min(340px,calc(100% - 32px));}
+.lp-notice{display:flex;align-items:center;gap:4px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:var(--lp-fs,13px);}
+.lp-notice-dismiss{flex:1;min-width:0;padding:9px 11px;border:0;border-radius:inherit;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;overflow-wrap:anywhere;}
+.lp-notice-dismiss:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);}
+.lp-notice-undo{flex:none;margin-inline-end:6px;}
+.lp-notice-title,.lp-notice-body{display:block;font-size:var(--lp-fs-sm,12px);}
+.lp-notice-title{font-weight:600;}
+.lp-notice-body{margin-block-start:2px;color:var(--dsw-alias-label-secondary);}
+.lp-archive-content{padding:8px 12px 28px;}
+.lp-archive-trash{margin-block-start:16px;padding:12px;min-width:0;}
+.lp-trash-heading,.lp-trash-row{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 10px;}
+.lp-trash-heading h2{margin:0 auto 0 0;font-size:var(--lp-title-fs,15px);}
+.lp-trash-heading .lp-meta{white-space:normal;}
+.lp-trash-list{list-style:none;margin:8px 0 0;padding:0;}
+.lp-trash-row{padding-block:6px;border-top:1px solid var(--dsw-alias-border-l2);}
+.lp-trash-title{flex:1 1 140px;min-width:0;overflow-wrap:anywhere;}
+.lp-archive-trash .lp-empty{min-height:0;margin-block:6px;}
 .lp-prio{width:3px;align-self:stretch;min-height:14px;border-radius:2px;flex:none;opacity:.9;}
 .lp-tag{font-size:var(--lp-tag-fs,12px);padding:0 6px;border-radius:6px;white-space:nowrap;flex:none;}
 .lp-taglist{display:flex;flex-wrap:wrap;gap:6px;}
@@ -1506,7 +1641,7 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-page .lp-section{margin:12px 0 4px;padding:0 0 6px;font-size:var(--lp-meta-fs,11px);}
 .lp-page .lp-card{padding:10px;border-radius:var(--lp-r);gap:6px;transition:border-color .12s ease;}
 .lp-page .lp-notices{top:56px;gap:8px;}
-.lp-page .lp-notice{padding:9px 11px;border-radius:var(--lp-r);}
+.lp-page .lp-notice{border-radius:var(--lp-r);}
 .lp-page .lp-menu{padding:5px;border-radius:var(--lp-r-lg);}
 .lp-page .lp-menu button{padding:6px 10px;border-radius:var(--lp-r-sm);font-size:var(--lp-fs);}
 .lp-page .lp-dd-menu{padding:5px;border-radius:var(--lp-r-lg);}
@@ -1550,7 +1685,8 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-study-advice summary{cursor:pointer;}
 .lp-study-advice summary .lp-meta{margin-inline-start:.8em;}
 .lp-advice-excerpt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:var(--lp-meta-fs,14px);}
-.lp-study-advice[open] .lp-advice-excerpt{display:none;}
+.lp-study-advice details[open] .lp-advice-excerpt{display:none;}
+.lp-study-advice-action{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lp-gap,8px);margin-block-start:8px;}
 .lp-advice-copy{margin-block-start:8px;overflow-wrap:anywhere;line-height:1.65;}
 .lp-advice-copy :is(p,li){white-space:pre-wrap;}
 .lp-advice-copy :is(p,ul,ol,blockquote,pre,h3,h4,h5,h6){margin:0 0 8px;}
@@ -2534,21 +2670,18 @@ function openEntries(items) {
   return items.filter((item) => !item.derived.archived && !item.derived.done);
 }
 
+function compareBoardItems(a, b) {
+  return (a.boardOrder ?? Infinity) - (b.boardOrder ?? Infinity) ||
+    Number(isOverdue(b)) - Number(isOverdue(a)) ||
+    priorityOf(b) - priorityOf(a) ||
+    String(a.dueAt || '~').localeCompare(String(b.dueAt || '~')) ||
+    a.id.localeCompare(b.id);
+}
+
 function topTask(items) {
   let best = null;
   for (const item of openEntries(items)) {
-    if (!best) {
-      best = item;
-      continue;
-    }
-    const rank = priorityOf(item);
-    const bestRank = priorityOf(best);
-    if (rank > bestRank) best = item;
-    else if (rank === bestRank) {
-      const a = item.dueAt ? new Date(item.dueAt).getTime() : Number.MAX_SAFE_INTEGER;
-      const b = best.dueAt ? new Date(best.dueAt).getTime() : Number.MAX_SAFE_INTEGER;
-      if (a < b) best = item;
-    }
+    if (!best || (priorityOf(best) - priorityOf(item) || compareBoardItems(item, best)) < 0) best = item;
   }
   return best;
 }
@@ -4577,8 +4710,6 @@ function ArchiveView(props) {
   const items = props.items.filter((item) => keep.has(item.id));
   const map = childrenMap(items);
 
-  if (items.length === 0) return h('div', { className: 'lp-empty' }, t('emptyArchive'));
-
   const toggle = (id) => {
     const next = new Set(collapsed);
     if (next.has(id)) next.delete(id);
@@ -4634,7 +4765,20 @@ function ArchiveView(props) {
     );
   };
 
-  return h('div', { style: { padding: '8px 12px 28px' } }, renderLevel(null));
+  return h('div', { className: 'lp-archive-content' },
+    items.length ? renderLevel(null) : h('div', { className: 'lp-empty' }, t('emptyArchive')),
+    h('section', { className: 'lp-card lp-archive-trash' },
+      h('header', { className: 'lp-trash-heading' },
+        h('h2', null, t('trashTitle')),
+        h('span', { className: 'lp-meta' }, t('trashHint'))),
+      props.trashError ? h('div', { className: 'lp-err', role: 'alert' }, props.trashError) : null,
+      props.trash?.length ? h('ul', { className: 'lp-trash-list' }, props.trash.map((item) =>
+        h('li', { key: item.id, className: 'lp-trash-row' },
+          h('span', { className: 'lp-trash-title' }, item.title),
+          h('time', { className: 'lp-meta', dateTime: item.deletedAt }, new Date(item.deletedAt).toLocaleString()),
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: props.busy,
+            'aria-label': `${t('trashUndo')} · ${item.title}`, onClick: () => props.onUndo(item.id) }, t('trashUndo'))))) :
+        !props.trashError && h('div', { className: 'lp-empty' }, t(props.trash ? 'trashEmpty' : 'loading'))));
 }
 
 // ---- views/board.js ----
@@ -4760,14 +4904,7 @@ function BoardView(props) {
     buckets[column].push(item);
   }
   for (const list of Object.values(buckets)) {
-    list.sort(
-      (a, b) =>
-        (a.boardOrder ?? Infinity) - (b.boardOrder ?? Infinity) ||
-        Number(isOverdue(b)) - Number(isOverdue(a)) ||
-        priorityOf(b) - priorityOf(a) ||
-        String(a.dueAt || '~').localeCompare(String(b.dueAt || '~')) ||
-        a.id.localeCompare(b.id),
-    );
+    list.sort(compareBoardItems);
   }
   const columns = [
     { key: 'todo', label: t('colTodo') },
@@ -5337,15 +5474,13 @@ function CalendarView(props) {
           cells.map((cell, index) => {
             const list = byDay.get(cell.key) || [];
             const open = openEntries(list);
-            const shown = open.slice(0, 2);
-            const hidden = open.length - shown.length;
+            const shown = topTask(list);
             // The month block is a staircase, not a rectangle: give each
             // in-month cell the sides its dimmed neighbours cannot draw.
             const leftEdge = cell.inMonth && (index % 7 === 0 || !(cells[index - 1] || {}).inMonth);
             const rightEdge = cell.inMonth && (index % 7 === 6 || !(cells[index + 1] || {}).inMonth);
             const topEdge = cell.inMonth && (index < 7 || !(cells[index - 7] || {}).inMonth);
             const bottomEdge = cell.inMonth && (index >= 35 || !(cells[index + 7] || {}).inMonth);
-            const topPriority = open.reduce((best, entry) => Math.max(best, priorityOf(entry)), -1);
             return h(
               'div',
               {
@@ -5353,7 +5488,7 @@ function CalendarView(props) {
                 className: 'lp-cell',
                 tabIndex: 0,
                 role: 'button',
-                'data-priority': topPriority >= 0 && cell.inMonth ? toneOf(topPriority).key : undefined,
+                'data-priority': shown && cell.inMonth ? toneOf(priorityOf(shown)).key : undefined,
                 'data-dim': String(!cell.inMonth),
                 'data-today': String(cell.isToday),
                 'data-selected': String(cell.key === selectedKey),
@@ -5371,10 +5506,7 @@ function CalendarView(props) {
                 h('span', { className: 'lp-num' }, String(cell.day)),
                 open.length > 0 ? h('span', { className: 'lp-count' }, String(open.length)) : null,
               ),
-              shown.map((entry) =>
-                h('div', { key: entry.id, className: 'lp-cell-title', title: entry.title }, entry.title),
-              ),
-              hidden > 0 ? h('div', { className: 'lp-cell-more' }, `+${hidden}`) : null,
+              shown ? h('div', { className: 'lp-cell-title', title: shown.title }, shown.title) : null,
             );
           }),
         ),
@@ -6260,7 +6392,8 @@ function ItemEditor(props) {
       title: title.trim(),
       kind,
       parentId: parentId || null,
-      ...(!studyTask ? { dueAt: fromLocalInput(due), startAt: fromLocalInput(start), recurrence: freq ? { freq } : null } : {}),
+      ...(!studyTask ? { dueAt: fromLocalInput(due), startAt: fromLocalInput(start),
+        recurrence: freq ? (freq === item.recurrence?.freq ? item.recurrence : { freq }) : null } : {}),
       location: location.trim() || null,
       priority: kind === 'task' ? priority : null,
       note,
@@ -7126,7 +7259,7 @@ function SettingsModal(props) {
             t(regionDraftChanged ? 'calendarRefreshOnSave' : calendarInfo?.updating ? 'calendarRefreshing' : 'calendarRefreshHint')),
           h('button', { type: 'button', className: 'lp-btn-ghost', onClick: refreshNow, disabled: refreshingRegion || regionDraftChanged }, t('calendarRefreshNow')))),
       group('studyTipTitle',
-        switchRow('tipDeepSeek', 'settingsStudyAdviceHint', form.dailyAdvice !== false, (next) => set('dailyAdvice', next))),
+        switchRow('tipAutoGenerate', 'settingsStudyAdviceHint', form.dailyAdvice !== false, (next) => set('dailyAdvice', next))),
       advanced('sectionData',
         h(
           'div',
@@ -7352,7 +7485,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.49`,
+      title: `${t('settings')} · v0.9.50`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -7553,6 +7686,32 @@ function ShelfPicker(props) {
 }
 
 // ---- panels/planning.js ----
+function PlannerNotice({ t, note, onDismiss, onUndo, busy }) {
+  const [hovered, setHovered] = React.useState(false);
+  const [focused, setFocused] = React.useState(false);
+  const { id, undoId, createdAt } = note;
+  const text = undoId ? { title: `${t('deletedHint')} ${note.body}` } : describeReminder(note, t);
+  React.useEffect(() => {
+    if (hovered || focused) return undefined;
+    const timer = setTimeout(() => onDismiss(id), 8000);
+    return () => clearTimeout(timer);
+  }, [id, hovered, focused, onDismiss]);
+
+  return h('div', { className: 'lp-notice', title: createdAt ? new Date(createdAt).toLocaleString() : undefined,
+    onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false),
+    onFocus: () => setFocused(true), onBlur: (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+    },
+    onClick: (event) => { if (event.target === event.currentTarget) onDismiss(id); },
+  },
+    h('button', { className: 'lp-notice-dismiss', type: 'button', onClick: () => onDismiss(id),
+      'aria-label': `${t('close')} · ${text.title}${text.body ? ` · ${text.body}` : ''}` },
+      h('span', { className: 'lp-notice-title' }, text.title),
+      text.body ? h('span', { className: 'lp-notice-body' }, text.body) : null),
+    undoId ? h('button', { className: 'lp-btn-ghost lp-notice-undo', type: 'button', disabled: busy,
+      onClick: () => onUndo(undoId) }, t('trashUndo')) : null);
+}
+
 function Panel(props) {
   const t = props.t;
   // The last snapshot and settings are cached so the first paint has content
@@ -7581,9 +7740,12 @@ function Panel(props) {
   const [settings, setSettings] = React.useState(cached ? cached.settings : null);
   const [settingsOpen, setSettingsOpen] = React.useState(null);
   const [notices, setNotices] = React.useState([]);
+  const [trash, setTrash] = React.useState(null);
+  const [trashError, setTrashError] = React.useState('');
   const [focusItem, setFocusItem] = React.useState('');
   const [confirmCard, setConfirmCard] = React.useState(null);
   const snapshotGeneration = React.useRef(0);
+  const trashGeneration = React.useRef(0);
 
   // An in-app floating confirmation anchored to the control that asked, so
   // the desktop shell never needs to render a native dialog.
@@ -7623,6 +7785,22 @@ function Panel(props) {
   const reload = React.useCallback(() => {
     reloadData().catch((err) => setError(err.message));
   }, [reloadData]);
+
+  const reloadTrash = (active = () => true) => {
+    const generation = ++trashGeneration.current;
+    const current = () => active() && generation === trashGeneration.current;
+    api('trash', undefined, { fresh: true }).then((rows) => {
+      if (current()) { setTrash(rows.filter((item) => item.expiresAt > Date.now())); setTrashError(''); }
+    }).catch((err) => { if (current()) setTrashError(err.message); });
+  };
+  useVisibleRefresh(reloadTrash, 15000, tab === 'archive', true);
+  React.useEffect(() => {
+    if (tab !== 'archive' || !trash?.length) return undefined;
+    const until = Math.min(...trash.map((item) => item.expiresAt));
+    const timer = setTimeout(() => setTrash((items) => items?.filter((item) => item.expiresAt > Date.now())),
+      Math.max(0, until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [tab, trash]);
 
   React.useEffect(() => {
     if (typeof document === 'undefined' || !['board', 'tree', 'calendar'].includes(tab)) return undefined;
@@ -7776,17 +7954,20 @@ function Panel(props) {
       .finally(() => setBusy(false));
   };
 
-  const dismissNotice = (note) => {
-    if (note.undoId) {
-      api('item.undelete', { id: note.undoId })
-        .then(() => {
-          setNotices((current) => current.filter((entry) => entry.id !== note.id));
-          reload();
-        })
-        .catch((err) => setError(err.message));
-      return;
-    }
-    setNotices((current) => current.filter((entry) => entry.id !== note.id));
+  const dismissNotice = React.useCallback((id) => {
+    setNotices((current) => current.filter((entry) => entry.id !== id));
+  }, []);
+  const undoDelete = (id) => {
+    setBusy(true);
+    api('item.undelete', { id }).then(() => {
+      trashGeneration.current += 1;
+      setTrash((items) => items?.filter((item) => item.id !== id) ?? null);
+      dismissNotice(`undo-${id}`);
+      reload();
+    }).catch((err) => setError(err.message)).finally(() => {
+      if (tab === 'archive') reloadTrash();
+      setBusy(false);
+    });
   };
 
   const openNewTask = () => setEditor({ kind: 'task', title: '' });
@@ -7879,7 +8060,7 @@ function Panel(props) {
                   reload();
                   setNotices((current) =>
                     [
-                      { id: `undo-${id}`, undoId: id, title: t('deletedHint'), body: target ? target.title : '' },
+                      { id: `undo-${id}`, undoId: id, body: target?.title || '', createdAt: new Date().toISOString() },
                       ...current,
                     ].slice(0, 8),
                   );
@@ -7904,7 +8085,7 @@ function Panel(props) {
       ? h(
           'div',
           { className: 'lp-body', style: { padding: 0 } },
-          h(ArchiveView, { t, items, onRestore: restoreItem }),
+          h(ArchiveView, { t, items, colorOverrides, onRestore: restoreItem, trash, trashError, onUndo: undoDelete, busy }),
         )
       : null,
     tab === 'board'
@@ -7957,28 +8138,7 @@ function Panel(props) {
       ? h(
           'div',
           { className: 'lp-notices' },
-          notices.map((note) =>
-            h(
-              'div',
-              {
-                key: note.id,
-                className: 'lp-notice',
-                title: new Date(note.createdAt).toLocaleString(),
-                tabIndex: 0,
-                role: 'button',
-                onClick: () => dismissNotice(note),
-                onKeyDown: keyActivate(() => dismissNotice(note)),
-              },
-              note.undoId
-                ? h('div', { className: 'lp-notice-title' }, `${t('deletedHint')} ${note.body}`)
-                : h('div', { className: 'lp-notice-title' }, describeReminder(note, t).title),
-              h(
-                'div',
-                { className: 'lp-notice-body' },
-                note.undoId ? t('undoHint') : describeReminder(note, t).body,
-              ),
-            ),
-          ),
+          notices.map((note) => h(PlannerNotice, { key: note.id, t, note, onDismiss: dismissNotice, onUndo: undoDelete, busy })),
         )
       : null,
     settingsOpen
@@ -8364,26 +8524,27 @@ function ExternalStudyTab({ t, onReload }) {
 }
 
 // ---- panels/study-habits.js ----
-function StudyHabitTab(props) {
-  const t = props.t;
-  const fallback = { days: [], totalMinutes: 0, streak: 0, averageMinutes: 0, completionRate: 0 };
-  const data = { ...fallback, ...(props.data || {}) };
-  if (!Array.isArray(data.days)) data.days = [];
+function StudyHabitTab({ t, data: habits, advice }) {
+  const data = habits || {};
   const [week, setWeek] = React.useState(null);
   const [error, setError] = React.useState('');
 
   useVisibleRefresh((active) => {
-    api('study-time')
-      .then((data) => { if (active()) { setWeek(data); setError(''); } })
-      .catch((err) => { if (active()) setError(err.message); });
+    api('study-time').then((next) => {
+      if (active()) { setWeek(next); setError(''); }
+    }).catch((err) => { if (active()) setError(err.message); });
   }, 30000);
 
-  const labels = weekdayLabels(t);
+  const days = Array.isArray(data.days) ? data.days : [];
+  const sessions = data.sessions || [];
+  const weekDays = week?.days || [];
+  const weekdays = weekdayLabels(t);
+  const today = studyLocalDayKey();
   const daySeconds = (day) => Number(day.seconds ?? day.minutes * 60) || 0;
-  const max = Math.max(30 * 60, ...data.days.map(daySeconds));
-  const plannedTotal = week
-    ? (week.days || []).reduce((sum, day) => sum + (Number(day.planned) || 0), 0)
-    : 0;
+  const actualSeconds = (day) => Number(day.actualSeconds ?? day.actual * 60) || 0;
+  const historyMax = Math.max(1, ...days.map(daySeconds));
+  const plannedTotal = weekDays.reduce((sum, day) => sum + (Number(day.planned) || 0), 0);
+  const actualTotal = weekDays.reduce((sum, day) => sum + actualSeconds(day), 0);
   const popularHours = (data.hours || []).filter((hour) => hour.seconds > 0)
     .sort((a, b) => b.seconds - a.seconds).slice(0, 3);
   const duration = (seconds) => {
@@ -8392,81 +8553,59 @@ function StudyHabitTab(props) {
     const rest = whole % 60;
     return minutes ? minutes + t('studyMinuteUnit') + (rest ? ' ' + rest + t('studySecondUnit') : '') : whole + t('studySecondUnit');
   };
+  const metrics = [
+    [t('habitStreak'), `${data.streak || 0} ${t('habitDays')}`],
+    [t('habitAvg'), duration(data.averageSeconds ?? data.averageMinutes * 60)],
+    [t('habitRate'), `${data.completionRate || 0}%`],
+  ];
 
-  return h(
-    'div',
-    { className: 'lp-body' },
-    h(
-      'div',
-      { className: 'lp-toolbar' },
-      h('span', { className: 'lp-meta' }, `${t('habitStreak')} ${data.streak} ${t('habitDays')}`),
-      h('span', { className: 'lp-meta' }, `${t('habitAvg')} ${duration(data.averageSeconds ?? data.averageMinutes * 60)}`),
-      h('span', { className: 'lp-meta' }, `${t('habitRate')} ${data.completionRate}%`),
-    ),
-    error ? h('div', { className: 'lp-err' }, error) : null,
-    h('div', { className: 'lp-card lp-study-section' },
-      h('div', { className: 'lp-card-title' }, t('habitCompletion')),
-      h('div', { className: 'lp-meta' }, t('habitStudyDone') + ' ' + (data.studyDoneDays || 0) + '/' + (data.studyGoalDays || 0)),
-      h('div', { className: 'lp-meta' }, t('habitTaskDone') + ' ' + (data.planningCompleted || 0) +
-        ' · ' + t('habitOnTime') + ' ' + (data.planningOnTime || 0) + '/' + (data.planningWithDeadline || 0)),
-      popularHours.length ? h('div', { className: 'lp-meta' }, t('habitHourly') + ' · ' + popularHours.map((slot) =>
-        String(slot.hour).padStart(2, '0') + ':00 (' + duration(slot.seconds) + ')').join(' · ')) : null),
-    h('div', { className: 'lp-section' }, t('habitSessions')),
-    (data.sessions || []).length ? h('div', { className: 'lp-meta' }, t('habitTimingScope')) : null,
-    (data.sessions || []).length ? data.sessions.map((session, index) =>
-      h('div', { key: session.id, className: 'lp-tree-row' },
-        h('span', { className: 'lp-title' }, session.title || t('studyNav') + ' ' + (index + 1)),
-        h('span', { className: 'lp-meta' }, duration(session.seconds)))) :
-      h('div', { className: 'lp-empty' }, t('habitNoTime')),
-    h(
-      'div',
-      { className: 'lp-section' },
-      `${t('timePlanTitle')} · ${t('timePlanTotal')} ${plannedTotal}${t('studyMinuteUnit')}`,
-    ),
-    week
-      ? h(
-          'div',
-          { className: 'lp-week' },
-          week.days.map((day, index) =>
-            h(
-              'div',
-              { key: day.day, className: 'lp-week-day', 'data-planned': String(day.planned !== null) },
-              h('div', { className: 'lp-meta' }, `${labels[index] || ''} ${day.day.slice(5)}`),
-              h(
-                'div',
-                { className: 'lp-week-value' },
-                day.planned === null ? '—' : `${day.planned}${t('studyMinuteUnit')}`,
-              ),
-              h('div', { className: 'lp-meta' }, `${t('timePlanActual')} ${duration(day.actualSeconds ?? day.actual * 60)}`),
-            ),
-          ),
-        )
-      : h('div', { className: 'lp-meta' }, t('timePlanLoading')),
-    h('div', { className: 'lp-meta' }, t('timePlanAgentHint')),
-    h('div', { className: 'lp-section' }, `${t('habitRecent')} · ${data.days.length}`),
-    data.days.length === 0
-      ? null
-      : data.days.map((day) =>
-          h(
-            'div',
-            { key: day.day, className: 'lp-tree-row' },
-            h('span', { className: 'lp-meta' }, day.day.slice(5)),
-            h(
-              'span',
-              { className: 'lp-fill', style: { display: 'flex', alignItems: 'center' } },
-              h('span', {
-                className: 'lp-bar',
-                style: { width: `${Math.round(daySeconds(day) / max * 100)}%` },
-              }),
-            ),
-            h('span', { className: 'lp-meta' }, duration(daySeconds(day))),
-            h(
-              'span',
-              { className: 'lp-meta' },
-              day.segments > 1 ? t('habitSegments').replace('{n}', String(day.segments)) : '',
-            ),
-          ),
-        ),
+  return h('div', { className: 'lp-body lp-study-habits' },
+    h('section', { className: 'lp-card lp-study-section' },
+      h('h2', { className: 'lp-card-title' }, t('habitCompletion')),
+      h('dl', { className: 'lp-habit-metrics' }, metrics.map(([label, value]) =>
+        h('div', { key: label }, h('dt', { className: 'lp-meta' }, label), h('dd', null, value)))),
+      h('div', { className: 'lp-habit-summary lp-meta' },
+        h('span', null, `${t('habitStudyDone')} ${data.studyDoneDays || 0}/${data.studyGoalDays || 0}`),
+        h('span', null, `${t('habitTaskDone')} ${data.planningCompleted || 0}`),
+        h('span', null, `${t('habitOnTime')} ${data.planningOnTime || 0}/${data.planningWithDeadline || 0}`)),
+      popularHours.length > 0 && h('div', { className: 'lp-meta lp-habit-note' }, `${t('habitHourly')} · ` + popularHours.map((slot) =>
+        `${String(slot.hour).padStart(2, '0')}:00 (${duration(slot.seconds)})`).join(' · '))),
+    h('section', { className: 'lp-card lp-study-section lp-habit-timetable', 'aria-busy': !week && !error },
+      h('header', { className: 'lp-habit-heading' },
+        h('h2', { className: 'lp-card-title' }, t('timePlanTitle')),
+        week && h('div', { className: 'lp-habit-summary lp-meta' },
+          h('span', null, `${t('timePlanTotal')} ${plannedTotal}${t('studyMinuteUnit')}`),
+          h('span', null, `${t('timePlanActual')} ${duration(actualTotal)}`))),
+      error && h('div', { className: 'lp-err', role: 'alert' }, error),
+      week ? h('div', { className: 'lp-week lp-habit-week' }, weekDays.map((day, index) =>
+        h('div', { key: day.day, className: 'lp-week-day', 'aria-current': day.day === today ? 'date' : undefined,
+          'data-planned': String(day.planned !== null) },
+          h('div', { className: 'lp-timetable-day' }, h('span', null, weekdays[index]),
+            h('time', { className: 'lp-meta', dateTime: day.day }, day.day.slice(5))),
+          h('div', { className: 'lp-week-value' }, day.planned === null ? '—' : `${day.planned}${t('studyMinuteUnit')}`),
+          h('div', { className: 'lp-meta' }, `${t('timePlanActual')} ${duration(actualSeconds(day))}`)))) :
+        !error && h('div', { className: 'lp-meta', role: 'status' }, t('timePlanLoading')),
+      h('p', { className: 'lp-meta lp-habit-note' }, t('timePlanAgentHint'))),
+    h(StudyProfilePanel, { t, advice }),
+    h('div', { className: 'lp-habit-history' },
+      h('section', { className: 'lp-card lp-study-section' },
+        h('h2', { className: 'lp-card-title' }, t('habitSessions')),
+        h('p', { className: 'lp-meta lp-habit-note' }, t('habitTimingScope')),
+        sessions.length ? h('ul', { className: 'lp-habit-list' }, sessions.map((session, index) =>
+          h('li', { key: session.id, className: 'lp-habit-row' },
+            h('span', { className: 'lp-habit-session' }, session.title || `${t('studyNav')} ${index + 1}`),
+            h('span', { className: 'lp-habit-duration' }, duration(session.seconds))))) :
+          h('p', { className: 'lp-empty' }, t('habitNoTime'))),
+      h('section', { className: 'lp-card lp-study-section' },
+        h('h2', { className: 'lp-card-title' }, t('habitRecent')),
+        days.length ? h('ul', { className: 'lp-habit-list' }, days.map((day) =>
+          h('li', { key: day.day, className: 'lp-habit-row' },
+            h('time', { className: 'lp-meta', dateTime: day.day }, day.day.slice(5)),
+            h('span', { className: 'lp-habit-track', 'aria-hidden': 'true' },
+              daySeconds(day) > 0 && h('span', { className: 'lp-bar', style: { width: `${Math.round(daySeconds(day) / historyMax * 100)}%` } })),
+            h('span', { className: 'lp-habit-duration' }, duration(daySeconds(day))),
+            day.segments > 1 && h('span', { className: 'lp-meta' }, t('habitSegments').replace('{n}', String(day.segments)))))) :
+          h('p', { className: 'lp-empty' }, t('habitNoRecords')))),
   );
 }
 
@@ -8832,20 +8971,11 @@ function StudyOverview(props) {
   const t = props.t;
   // The learning data comes from the parent page, which every tab shares.
   const data = props.data || null;
-  const [tip, setTip] = React.useState(null);
+  const tip = props.advice?.tip;
   const [error, setError] = React.useState('');
   const [studyTasks, setStudyTasks] = React.useState(null);
   const [progressError, setProgressError] = React.useState('');
-  const loadTip = () => api('tip').then(setTip).catch((err) => setError(err.message));
-  const reload = () => {
-    if (typeof props.onReload === 'function') props.onReload();
-    return loadTip();
-  };
-  React.useEffect(() => {
-    loadTip();
-    const timer = setInterval(loadTip, 30000);
-    return () => clearInterval(timer);
-  }, []);
+  const reload = () => props.onReload?.();
   React.useEffect(() => {
     let active = true;
     const loadProgress = () => {
@@ -8960,12 +9090,14 @@ function StudyOverview(props) {
         ),
     )),
     ),
-    h('details', { className: 'lp-card lp-study-advice' },
-      h('summary', null,
-        h('strong', null, t('studyTipTitle')),
-        tip ? h('span', { className: 'lp-meta' }, t(tip.source === 'deepseek' ? 'tipDeepSeek' : 'tipLocal')) : null,
-        h('span', { className: 'lp-advice-excerpt' }, adviceExcerpt(adviceLines) || t('tipPending'))),
-      h('div', { className: 'lp-advice-copy' }, ...adviceBlocks(adviceLines))),
+    h('section', { className: 'lp-card lp-study-advice' },
+      h('details', null,
+        h('summary', null,
+          h('strong', null, t('studyTipTitle')),
+          tip ? h('span', { className: 'lp-meta' }, t(tip.source === 'deepseek' ? 'tipDeepSeek' : 'tipLocal')) : null,
+          h('span', { className: 'lp-advice-excerpt' }, adviceExcerpt(adviceLines) || t('tipPending'))),
+        h('div', { className: 'lp-advice-copy' }, ...adviceBlocks(adviceLines))),
+      props.advice && h(StudyAdviceRefresh, { t, advice: props.advice })),
     subjects.map((subject) =>
       h(
         'div',
@@ -9678,6 +9810,149 @@ function StudyPlanTab(props) {
   );
 }
 
+// ---- panels/study-profile.js ----
+function StudyAdviceRefresh({ t, advice, disabled }) {
+  const { status, refresh } = advice;
+  const labels = { pending: 'profileAdviceRefreshing', deepseek: 'profileAdviceRefreshed', local: 'profileAdviceLocal',
+    unchanged: 'profileAdviceUnchanged', failed: 'profileAdviceFailed', cancelled: 'profileAdviceCancelled', error: 'profileAdviceError' };
+  return h('div', { className: 'lp-study-advice-action' },
+    h('button', { className: 'lp-btn-ghost', type: 'button', disabled: disabled || status === 'pending', onClick: refresh },
+      t(status === 'pending' ? labels.pending : 'profileAdviceRefresh')),
+    status && status !== 'pending' && h('span', { className: 'lp-meta', role: 'status' }, t(labels[status])));
+}
+
+function StudyProfilePanel({ t, advice }) {
+  const kinds = ['longTerm', 'recent'];
+  const label = (kind) => t(kind === 'longTerm' ? 'profileLong' : 'profileRecent');
+  const [data, setData] = React.useState(null);
+  const [dialog, setDialog] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const changing = React.useRef(false);
+  const generation = React.useRef(0);
+
+  const reload = (active = () => true) => {
+    if (changing.current) return;
+    const version = ++generation.current;
+    api('study-profile', undefined, { fresh: true }).then((next) => {
+      if (active() && version === generation.current) setData(next);
+    }).catch((failure) => { if (active() && version === generation.current) setError(failure.message); });
+  };
+  useVisibleRefresh(reload, 30000, true, true);
+
+  const run = (method, body, { close = false } = {}) => {
+    if (changing.current) return;
+    generation.current += 1;
+    changing.current = true;
+    setBusy(true);
+    setError('');
+    api('study-profile.' + method, body)
+      .then((next) => {
+        setData(next);
+        if (close) setDialog(null);
+      })
+      .catch((failure) => setError(failure.message))
+      .finally(() => { changing.current = false; setBusy(false); });
+  };
+
+  const open = (value) => { setError(''); setDialog(value); };
+  const edit = (kind, entry, proposal) => open({ kind, proposal, previousTopic: entry?.topic,
+    expectedRevision: data.profiles[kind].revision,
+    entry: entry || { topic: '', summary: '', evidence: '', observedOn: dayKey(new Date()), basis: 'self' },
+  });
+  const remove = (kind, topic) => open({ kind, topic, remove: true, expectedRevision: data.profiles[kind].revision });
+  const update = (key) => (event) => setDialog((current) => ({ ...current, entry: { ...current.entry, [key]: event.target.value } }));
+  const button = (caption, onClick, className = 'lp-btn-ghost', disabled = busy) =>
+    h('button', { type: 'button', className, disabled, onClick }, t(caption));
+  const field = (caption, key, attributes, tag) => dialogField(t(caption), {
+    value: dialog.entry[key], onChange: update(key), disabled: busy, ...attributes,
+  }, tag);
+  const origin = (source) => [t({ user: 'profileSourceUser', dsh: 'profileSourceDsh', external: 'profileSourceExternal' }[source.kind]), source.title]
+    .filter(Boolean).join(' · ');
+  const timestamp = (date) => toLocalInput(date).replace('T', ' ');
+  const feedback = (message, isError) => message ? h('div', { className: isError ? 'lp-err' : 'lp-meta', role: isError ? 'alert' : 'status' }, message) : null;
+  const toggle = (caption, permission, action, disabled = false) => h('label', { className: 'lp-profile-check' },
+    h('input', { type: 'checkbox', checked: Boolean(permission), disabled: busy || disabled, onChange: (event) => action(event.target.checked) }), caption);
+
+  if (!data) return feedback(error, true);
+  const pending = data.pending || [];
+  const comparison = dialog?.proposal && data.profiles[dialog.kind].entries.find(({ topic }) =>
+    topic.normalize('NFKC').toLowerCase() === dialog.previousTopic.normalize('NFKC').toLowerCase());
+  const stale = dialog && dialog.expectedRevision !== data.profiles[dialog.kind].revision;
+  const closeDialog = () => { if (!busy) setDialog(null); };
+  const saveDialog = () => {
+    const { kind, expectedRevision, entry, topic, previousTopic, proposal } = dialog;
+    if (dialog.remove) run('remove', { kind, expectedRevision, topic, confirm: true }, { close: true });
+    else if (proposal) run('review', { id: proposal.id, action: 'accept', entry, expectedRevision }, { close: true });
+    else run('edit', { kind, expectedRevision, previousTopic, ...entry }, { close: true });
+  };
+
+  return h('div', { className: 'lp-profile-panel' },
+    h('h2', { className: 'lp-section' }, t('profileTitle')),
+    !dialog && feedback(error, true),
+    h('div', { className: 'lp-profile-grid' }, kinds.map((kind) => {
+      const { entries } = data.profiles[kind];
+      return h('section', { key: kind, className: 'lp-card lp-study-section' },
+        h('div', { className: 'lp-profile-heading' },
+          h('h3', { className: 'lp-card-title' }, label(kind)),
+          button('profileAdd', () => edit(kind)),
+          (entries.length > 0 || pending.some((item) => item.kind === kind)) && button('profileClear', () => remove(kind))),
+        entries.length === 0 ? h('div', { className: 'lp-empty' }, t('profileEmpty')) : entries.map((entry) =>
+          h('article', { key: entry.topic, className: 'lp-profile-entry' },
+            h('div', { className: 'lp-profile-heading' }, h('strong', null, entry.topic),
+              entry.needsConfirmation && h('span', { className: 'lp-badge' }, t('profileUnconfirmed')),
+              button('edit', () => edit(kind, entry)), button('delete', () => remove(kind, entry.topic))),
+            h('p', { className: 'lp-profile-text' }, entry.summary),
+            h('div', { className: 'lp-meta' }, [origin(entry.source), t(entry.basis === 'self' ? 'profileSelf' : 'profileObserved'),
+              `${t('profileObservationDate')} ${entry.observedOn}`, `${t('profileUpdated')} ${timestamp(entry.updatedAt)}`].join(' · ')),
+            entry.evidence ? h('p', { className: 'lp-meta lp-profile-text' }, `${t('profileEvidence')} · ${entry.evidence}`) : null)));
+    })),
+    pending.length > 0 && h('section', { className: 'lp-card lp-study-section' },
+      h('h3', { className: 'lp-card-title' }, `${t('profilePending')} · ${pending.length}`),
+      pending.map((proposal) => h('article', { key: proposal.id, className: 'lp-profile-entry' },
+        h('div', { className: 'lp-profile-heading' }, h('strong', null, proposal.entry.topic),
+          h('span', { className: 'lp-meta' }, `${label(proposal.kind)} · ${origin(proposal.source)}`),
+          button('profileReview', () => edit(proposal.kind, proposal.entry, proposal))),
+        h('p', { className: 'lp-profile-text' }, proposal.entry.summary)))),
+    h(DialogDisclosure, { title: t('profileAccess') },
+      h('p', { className: 'lp-meta lp-profile-text' }, t('profileAccessHint')),
+      h('div', { className: 'lp-profile-grid' }, kinds.map((kind) => h('fieldset', { key: kind, className: 'lp-profile-grants' },
+        h('legend', null, label(kind)), ['advice', 'dsh'].map((consumer) => h('div', { key: consumer },
+          toggle(t(consumer === 'advice' ? 'profileAdvice' : 'profileDsh'), data.permissions[consumer]?.[kind],
+            (enabled) => run('permission', { consumer, kind, enabled }))))))),
+      data.workspaces.map((workspace) => h('fieldset', { key: workspace.id, className: 'lp-profile-grants' },
+        h('legend', null, workspace.title || t('studyTabExternal')),
+        kinds.map((kind) => h('div', { key: kind, className: 'lp-profile-heading' },
+          h('span', null, label(kind)), ['read', 'submit'].map((access) => h('span', { key: access },
+            toggle(t(access === 'read' ? 'profileRead' : 'profileSubmit'), workspace[access].includes(kind),
+              (enabled) => run('external', { id: workspace.id, kind, access, enabled }), workspace.missing && !workspace[access].includes(kind)))))))),
+      advice && h(StudyAdviceRefresh, { t, advice, disabled: busy })),
+    dialog && h(Modal, { title: `${t(dialog.remove ? 'profileClear' : dialog.proposal ? 'profileReview' : 'edit')} · ${label(dialog.kind)}`,
+      onClose: closeDialog },
+      feedback(error, true),
+      stale && h('p', { className: 'lp-err', role: 'alert' }, t('profileStale')),
+      dialog.remove ? h('p', null, dialog.topic ? t('profileDeleteConfirm').replace('{name}', dialog.topic) : t('profileClearConfirm')) : [
+        dialog.proposal && h('div', { key: 'comparison', className: 'lp-card lp-study-section' },
+          h('strong', null, t('profileExisting')),
+          h('p', { className: 'lp-profile-text' }, comparison?.summary || t('profileEmpty')),
+          h('p', { className: 'lp-meta lp-profile-text' }, t('profileProposed') + ' · ' + dialog.proposal.entry.summary)),
+        h('div', { key: 'fields', className: 'lp-profile-fields' },
+          field('profileTopic', 'topic', { maxLength: 64 }),
+          field('profileText', 'summary', { rows: 4, maxLength: 500 }, 'textarea'),
+          field('profileEvidence', 'evidence', { rows: 2, maxLength: 500 }, 'textarea'),
+          field('profileObservationDate', 'observedOn', { type: 'date', max: dayKey(new Date()) }),
+          dialogSelect(t('profileBasis'), { value: dialog.entry.basis, onChange: (basis) => update('basis')({ target: { value: basis } }),
+            disabled: busy, options: [{ value: 'self', label: t('profileSelf') }, { value: 'observed', label: t('profileObserved') }] }),
+          toggle(t('profileUnconfirmed'), dialog.entry.needsConfirmation,
+            (value) => update('needsConfirmation')({ target: { value } }))),
+      ],
+      h(DialogActions, null,
+        dialog.proposal && button('profileReject', () => run('review', { id: dialog.proposal.id, action: 'reject' }, { close: true })),
+        button('cancel', closeDialog),
+        button(dialog.proposal ? 'profileAccept' : dialog.remove ? 'delete' : 'save', saveDialog, 'lp-btn',
+          busy || stale || (!dialog.remove && (!dialog.entry.topic.trim() || !dialog.entry.summary.trim() || !dialog.entry.observedOn))))));
+}
+
 // ---- panels/study-shelf.js ----
 function ShelfTab(props) {
   const t = props.t;
@@ -9884,9 +10159,12 @@ function StudyPanel(props) {
   const [shelf, setShelf] = React.useState([]);
   const [mistakes, setMistakes] = React.useState([]);
   const [habits, setHabits] = React.useState(null);
+  const [tip, setTip] = React.useState(null);
+  const [adviceStatus, setAdviceStatus] = React.useState('');
   const [error, setError] = React.useState('');
   const [loading, setLoading] = React.useState({ learning: true, shelf: true, mistakes: true, habits: true });
   const reads = React.useRef({});
+  const adviceRequest = React.useRef(null);
   const markLoaded = (key) => setLoading((state) => (state[key] ? { ...state, [key]: false } : state));
   const load = (key, setValue) => (active = () => true, fresh = false) => {
     const generation = (reads.current[key] || 0) + 1;
@@ -9902,10 +10180,35 @@ function StudyPanel(props) {
   const loadMistakes = load('mistakes', setMistakes);
   const loadHabits = load('habits', setHabits);
   const reloadLearning = () => loadLearning(undefined, true);
+  const readAdvice = (active = () => true) => {
+    if (adviceRequest.current) return adviceRequest.current;
+    const generation = (reads.current.tip || 0) + 1;
+    reads.current.tip = generation;
+    return api('tip', undefined, { fresh: true }).then((next) => {
+      if (active() && reads.current.tip === generation) setTip(next);
+    }).catch((err) => {
+      if (active() && reads.current.tip === generation) setError(err.message);
+    });
+  };
+  const refreshAdvice = () => {
+    if (adviceRequest.current) return adviceRequest.current;
+    reads.current.tip = (reads.current.tip || 0) + 1;
+    setAdviceStatus('pending');
+    adviceRequest.current = api('study-profile.refresh-advice', {}, { timeout: 65000 })
+      .then((next) => {
+        setTip(next);
+        setAdviceStatus(next.refreshStatus || 'cancelled');
+      })
+      .catch(() => { setAdviceStatus('error'); })
+      .finally(() => { adviceRequest.current = null; });
+    return adviceRequest.current;
+  };
+  const advice = { tip, status: adviceStatus, refresh: refreshAdvice };
   useVisibleRefresh(loadLearning, 30000, tab === 'today' || tab === 'plan', true);
   useVisibleRefresh(loadShelf, 30000, tab === 'shelf' || tab === 'plan');
   useVisibleRefresh(loadMistakes, 30000, tab === 'mistakes');
   useVisibleRefresh(loadHabits, 60000, tab === 'habits');
+  useVisibleRefresh(readAdvice, 30000, tab === 'today', true);
   const openShelf = (item) =>
     api('shelf.open', { id: item.id })
       .then((result) => {
@@ -9970,7 +10273,7 @@ function StudyPanel(props) {
     loading.learning && !data
       ? h('div', { className: 'lp-empty' }, t('loading'))
       : tab === 'today'
-        ? h(StudyOverview, { t, data, onReload: reloadLearning, onOpenPlan: () => setTab('plan') })
+        ? h(StudyOverview, { t, data, advice, onReload: () => { reloadLearning(); return readAdvice(); }, onOpenPlan: () => setTab('plan') })
         : null,
     tab === 'plan' ? h(StudyPlanTab, { t, data, shelf, onReload: reloadLearning, onError: setError }) : null,
     tab === 'shelf'
@@ -9986,7 +10289,7 @@ function StudyPanel(props) {
     tab === 'habits'
       ? loading.habits && !habits
         ? h('div', { className: 'lp-empty' }, t('loading'))
-        : h(StudyHabitTab, { t, data: habits })
+        : h(StudyHabitTab, { t, data: habits, advice })
       : null,
     tab === 'external' ? h(ExternalStudyTab, { t, onReload: reloadLearning }) : null,
     settings ? h(SettingsModal, { t, settings, initialPage: 'appearance',

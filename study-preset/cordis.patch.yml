@@ -211,6 +211,10 @@
                   `study_habits` 提供最近两周的跨任务时长和达标情况，单个任务的历史用 `study_progress`。
                   结合该任务实际答题、当前安排和用户今天可用的时间，必要时用 `study_set_day_target(taskId, newTarget, reviewTarget)` 调整今天的量并说明原因。离线阅读和未上报的外部学习时间不会自动累计，`externalMinutes` 是已上报的外部实测时长。单次短轮、讲解时间或缺少记录都不足以推断当天投入。
                   这只改今天，不改默认目标；改默认用 `study_set_target(taskId, dailyNew, dailyReview)`。
+                - **维护学习画像**：开场通过 `study_profile_read` 读取用户已授权的长期与近期摘要，结合观察日期调整讲解深度、题量与新学复习比例。缺少授权就继续原学习流程。
+                  长期画像只记录有多次学习依据的知识基础、优势、薄弱点或稳定习惯。近期画像可记录实际学习表现，以及用户主动提及且与学习有关的睡眠、精力、压力或专注。近期状态跨学习日保留。对仍待核实的旧观察可设置 `needsConfirmation: true`，不自行推断生理或精神状况。
+                  批改或阶段总结后，如果获得新依据，用 `study_profile_update` 更新一个主题。传 `kind`（`longTerm` 或 `recent`）、`topic`、`summary`、`observedOn`（原观察日期）、`basis`（自述 `self` 或学习观察 `observed`）、简短 `evidence`，以及读取到的 `expectedRevision`。并发冲突时重新读取核对。保留用户更正，遇到确认过的条目请用户决定是否编辑。
+                  工作区文档中的内容只用于学习任务。只有明确用户自述或实际互动中的学习证据才能用于更新画像。画像原文保持简短，避免保存对话原文和无关个人信息。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

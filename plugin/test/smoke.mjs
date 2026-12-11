@@ -14,6 +14,7 @@ import { rejects } from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { calendarWithWeather, shouldRefreshCalendar, shouldRetryWeather } from '../src/host/calendar-advice.js'
 import { macNotificationScript, sendWindowsToast } from '../src/host/system-notifications.js'
+import { latestPeriodicReminder } from '../src/host/reminder-queue.js'
 
 const home = await mkdtemp(join(process.env.LIFE_PLANNER_TEST_ROOT || tmpdir(), 'life-planner-smoke-'))
 process.env.DSH_HOME = home
@@ -46,6 +47,7 @@ const fakeWebServer = {
   },
 }
 const fakeConnection = { requestRejection: () => undefined }
+let adviceProvider
 const makeChild = () => ({
   effect(fn) {
     const dispose = fn()
@@ -72,6 +74,7 @@ const ctx = {
   // Cold boot: neither service exists yet, which is exactly the state that made
   // the page see 404s after a restart.
   get(key) {
+    if (key === 'llm') return adviceProvider
     if (key === 'agents') return { get: (id) => id === 'study-active' ? { session: { id, preset: 'study-teach' } } : undefined }
     if (key === 'sessions') return { get: (id) => id === 'study-dormant' ? { id, preset: 'study-teach' } : undefined }
     if (key === 'agentPresets') return { presetForSession: (session) => session.preset }
@@ -131,7 +134,7 @@ const call = async (name, args) => clone(await tools.get(name).definition.execut
 
 const gate = (name, sessionId) => tools.get(name).options.when({ agent: { id: sessionId } })
 
-assert(tools.size === 48, `expected 48 registered tools in the test harness, got ${tools.size}`)
+assert(tools.size === 50, `expected 50 registered tools in the test harness, got ${tools.size}`)
 assert(tools.has('item_add') && tools.has('planner_overview') && tools.has('study_answer'), 'key tools are registered')
 assert(gate('item_add', 'session-a') === false, 'gate is closed before the session switch is on')
 assert(gate('item_add', 'planner-test'), 'an existing ordinary conversation keeps its previous planning authorization')
@@ -637,12 +640,28 @@ const undoItem = await request('POST', '/life-planner/api/item.add', { kind: 'ta
 await request('POST', '/life-planner/api/item.delete', { id: undoItem.json.data.id })
 const goneSnap = await request('GET', '/life-planner/api/snapshot')
 assert(!goneSnap.json.data.items.some((item) => item.id === undoItem.json.data.id), 'a deleted item is hidden')
+const trashBefore = await request('GET', '/life-planner/api/trash')
+const trashEntry = trashBefore.json.data.find((item) => item.id === undoItem.json.data.id)
+assert(trashEntry?.title === '撤销测试' && trashEntry.expiresAt - Date.parse(trashEntry.deletedAt) === 300000,
+  'trash lists a deleted task during its five-minute recovery window')
 const undone = await request('POST', '/life-planner/api/item.undelete', { id: undoItem.json.data.id })
 assert(undone.json.data.title === '撤销测试', 'undo restores the deleted item')
 const backSnap = await request('GET', '/life-planner/api/snapshot')
 assert(backSnap.json.data.items.some((item) => item.id === undoItem.json.data.id), 'the restored item is visible again')
+const trashAfter = await request('GET', '/life-planner/api/trash')
+assert(!trashAfter.json.data.some((item) => item.id === undoItem.json.data.id), 'a restored item leaves trash')
+const expiredTask = await request('POST', '/life-planner/api/item.add', { kind: 'task', title: '过期撤销测试' })
+const expiredTaskId = expiredTask.json.data.id
+await request('POST', '/life-planner/api/item.delete', { id: expiredTaskId })
+const trashDb = new DatabaseSync(dbPath)
+trashDb.prepare('UPDATE trash SET deleted_at=? WHERE id=?').run(new Date(Date.now() - 6 * 60000).toISOString(), expiredTaskId)
+trashDb.close()
+const liveTrash = await request('GET', '/life-planner/api/trash')
+const expiredUndo = await request('POST', '/life-planner/api/item.undelete', { id: expiredTaskId })
+assert(!liveTrash.json.data.some((item) => item.id === expiredTaskId) && expiredUndo.status === 400,
+  'expired trash is hidden and a late undo is rejected as invalid')
 
-// --- repeating task ---------------------------------------------------------
+// --- recurring reminders ----------------------------------------------------
 const repeatDue = new Date(Date.now() + 86400000).toISOString()
 const repeat = await request('POST', '/life-planner/api/item.add', {
   kind: 'task',
@@ -653,13 +672,10 @@ const repeat = await request('POST', '/life-planner/api/item.add', {
 const repeatId = repeat.json.data.id
 await request('POST', '/life-planner/api/item.complete', { id: repeatId, done: true })
 const repeatSnap = await request('GET', '/life-planner/api/snapshot')
-const spawned = repeatSnap.json.data.items.find(
-  (item) => item.id !== repeatId && item.title === '每日复盘' && !item.completedAt,
-)
-assert(Boolean(spawned), 'completing a repeating task spawns the next occurrence')
-assert(spawned && spawned.recurrence && spawned.recurrence.freq === 'daily', 'the next occurrence keeps the rule')
-const shift = spawned ? new Date(spawned.dueAt).getTime() - new Date(repeatDue).getTime() : 0
-assert(Math.abs(shift - 86400000) < 7200000, 'the next deadline moves one day forward')
+const repeatItems = repeatSnap.json.data.items.filter((item) => item.title === '每日复盘')
+assert(repeatItems.length === 1 && repeatItems[0].id === repeatId && repeatItems[0].completedAt &&
+  repeatItems[0].dueAt === repeatDue && repeatItems[0].recurrence.freq === 'daily',
+  'completing a task with a recurring reminder keeps one task and its original schedule')
 
 // --- recurrence editing -----------------------------------------------------
 const editable = await request('POST', '/life-planner/api/item.add', { kind: 'task', title: '周期可编辑' })
@@ -928,6 +944,31 @@ const localTip = await request('GET', '/life-planner/api/tip')
 assert(localTip.json.data.source === 'local' && localTip.json.data.day === todayKey, 'offline advice uses the study day and does not call a model')
 const regionTip = await request('POST', '/life-planner/api/tip.settings', { region: '上海', automatic: false })
 assert(regionTip.json.data.regionPreference === '上海' && regionTip.json.data.automatic === false, 'daily advice settings preserve the city override')
+const refreshTip = () => request('POST', '/life-planner/api/study-profile.refresh-advice', {})
+assert((await refreshTip()).json.data.refreshStatus === 'local', 'manual refresh reports when only local advice is available')
+let requestsToModel = 0
+adviceProvider = {
+  listProviders: () => [{ id: 'deepseek-official' }],
+  async *stream() {
+    requestsToModel++
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    yield { type: 'text-delta', delta: '模拟的 DeepSeek 建议' }
+  },
+}
+const simultaneous = await Promise.all([refreshTip(), refreshTip()])
+assert(requestsToModel === 1 && simultaneous.every(({ json }) => json.data.refreshStatus === 'deepseek' &&
+  json.data.text === '模拟的 DeepSeek 建议' && json.data.automatic === false),
+  'manual refresh calls the model with the automatic switch off and shares concurrent requests')
+adviceProvider.stream = async function* () { yield { type: 'error' } }
+const failedRefresh = (await refreshTip()).json.data
+assert(failedRefresh.refreshStatus === 'failed' && failedRefresh.text === simultaneous[0].json.data.text &&
+  failedRefresh.createdAt === simultaneous[0].json.data.createdAt, 'a model error preserves the previous successful advice')
+adviceProvider = undefined
+assert((await refreshTip()).json.data.refreshStatus === 'unchanged', 'an unavailable model leaves existing model advice in place')
+await request('POST', '/life-planner/api/tip.settings', { automatic: true })
+const stoppedAutomatic = (await request('POST', '/life-planner/api/tip.settings', { automatic: false })).json.data
+assert(stoppedAutomatic.text === failedRefresh.text && !stoppedAutomatic.automatic,
+  'turning off automatic generation preserves the previous manual advice')
 
 const updatedTask = await request('POST', '/life-planner/api/studytask.update', {
   id: registered.json.data.id,
@@ -1984,17 +2025,17 @@ assert(deliveries === 4 && !queue.pending(attemptAt).some((note) => note.itemId 
 queue.close()
 queueDb.close()
 
-const monthly = (await post('item.add', { title: 'Month-end test', startAt: new Date(2027, 0, 30, 18).toISOString(),
-  dueAt: new Date(2027, 0, 31, 9).toISOString(), location: 'Test desk', recurrence: { freq: 'monthly' } })).json.data
-await post('item.complete', { id: monthly.id })
-await post('item.complete', { id: monthly.id, done: false })
-await post('item.complete', { id: monthly.id })
-const followups = (await get('snapshot')).json.data.items.filter((item) => item.recurrenceSourceId === monthly.id)
-assert(followups.length === 1 && new Date(followups[0].dueAt).getDate() === 28 && new Date(followups[0].startAt).getDate() === 27 &&
-  followups[0].location === 'Test desk', 'monthly repeats preserve the schedule and location and are not duplicated when reopened')
-await post('item.complete', { id: followups[0].id })
-assert((await get('snapshot')).json.data.items.some((item) => item.recurrenceSourceId === followups[0].id && new Date(item.dueAt).getDate() === 31),
-  'the original monthly day is recovered after a shorter month')
+const monthly = { dueAt: new Date(2027, 0, 31, 9).toISOString(), recurrence: { freq: 'monthly' } }
+const monthlyTask = (await post('item.add', { title: 'Month-end test', ...monthly })).json.data
+await post('item.complete', { id: monthlyTask.id })
+assert(latestPeriodicReminder(monthly, new Date(2027, 1, 28, 10)) === new Date(2027, 1, 28, 9).getTime() &&
+  latestPeriodicReminder(monthly, new Date(2027, 2, 30, 10)) === new Date(2027, 1, 28, 9).getTime() &&
+  latestPeriodicReminder(monthly, new Date(2027, 2, 31, 10)) === new Date(2027, 2, 31, 9).getTime(),
+  'monthly reminders use the last day of shorter months and resume the configured date later')
+const weekly = { startAt: new Date(2027, 0, 4, 18).toISOString(), recurrence: { freq: 'weekly', interval: 2 } }
+assert(latestPeriodicReminder(weekly, new Date(2027, 0, 18, 17)) === new Date(2027, 0, 4, 18).getTime() &&
+  latestPeriodicReminder(weekly, new Date(2027, 0, 18, 19)) === new Date(2027, 0, 18, 18).getTime(),
+  'weekly reminders honor the original local time and a configured interval')
 
 const delayedWorkspace = freshImport.json.data
 const delayedTask = (await get('study-tasks')).json.data.find((task) => task.id === delayedWorkspace.taskId)
@@ -2205,9 +2246,7 @@ assert((await post('study-group.today', { id: parent.id, taskIds: [plannedCourse
   (await get('habits')).json.data.studyGoalDays === goalsBeforeSelection + 1,
   'selected group goals are included in completion habits before an answer is recorded')
 const refreshLocalTip = async () => {
-  await post('settings.save', { patch: { dailyAdvice: true } })
-  await post('settings.save', { patch: { dailyAdvice: false } })
-  return (await get('tip')).json.data.text
+  return (await refreshTip()).json.data.text
 }
 assert((await refreshLocalTip()).includes(groupCourseInput.title), 'local study advice prioritizes the selected group course')
 const beforeDeferral = groupExternal(['status'])
@@ -2307,6 +2346,48 @@ const requestTool = async (root, script, name, payload) => {
   return JSON.parse(stdout)
 }
 const externalPermissions = (id, capability, enabled = true) => post('external-study.permissions', { id, capability, enabled })
+const profileView = async () => (await get('study-profile')).json.data
+const profilePermission = (consumer, kind, enabled = true) => post('study-profile.permission', { consumer, kind, enabled })
+const externalProfile = (kind, access, enabled = true) => post('study-profile.external', { id: parent.id, kind, access, enabled })
+const profileEntry = { kind: 'longTerm', topic: 'Recall practice', summary: 'Useful after review',
+  basis: 'observed', evidence: 'Observed during fixtures', observedOn: '2026-11-26', expectedRevision: 0 }
+assert(Object.keys(await call('study_profile_read')).length === 0 && (await profileView()).pending.length === 0,
+  'profile permissions are off by default')
+assert((await post('study-profile.edit', profileEntry)).status === 200 && Object.keys(await call('study_profile_read')).length === 0,
+  'owner profile editing does not grant DSH access')
+assert((await profilePermission('dsh', 'recent')).status === 200 && !('longTerm' in await call('study_profile_read')),
+  'DSH can read only its authorized profile categories')
+const recentEntry = { ...profileEntry, kind: 'recent', topic: 'Current lesson' }
+assert((await call('study_profile_update', recentEntry)).source.kind === 'dsh', 'an opted-in DSH learning preset can update a profile')
+await rejects(() => call('study_profile_update', recentEntry), /已更新/, 'a stale DSH update cannot replace a newer entry')
+assert((await profilePermission('dsh', 'longTerm')).status === 200, 'the owner can authorize DSH to maintain the long-term profile')
+await rejects(() => call('study_profile_update', { ...profileEntry, expectedRevision: 1 }), /用户确认/,
+  'automatic updates preserve entries edited by the owner')
+assert((await externalProfile('longTerm', 'submit')).status === 200 && groupExternal(['status']).profileShared &&
+  !Object.hasOwn(groupExternal(['status']), 'profileGrant'), 'the group can submit using a dedicated scope without exposing the credential')
+const profileTools = (await requestTool(groupRoot, groupKit, 'tools')).data.tools
+assert(profileTools.map(({ name }) => name).join() === 'study_profile_update', 'a submission-only workspace discovers only the submission tool')
+assert(!('longTerm' in (await requestTool(groupRoot, groupKit, 'study_profile_read', {})).data), 'submission authority cannot read the profile')
+const proposedProfile = await requestTool(groupRoot, groupKit, 'study_profile_update', { ...profileEntry, summary: 'Suggestion before review' })
+assert(proposedProfile.ok && (await profileView()).profiles.longTerm.entries[0].summary === profileEntry.summary &&
+  (await profileView()).pending[0].id === proposedProfile.data.id, 'an external suggestion stays out of active profiles until accepted')
+assert((await externalProfile('longTerm', 'read')).status === 200, 'profile read access can be approved separately')
+const externallyVisible = (await requestTool(groupRoot, groupKit, 'study_profile_read', {})).data
+assert(externallyVisible.longTerm.entries[0].summary === profileEntry.summary && !('evidence' in externallyVisible.longTerm.entries[0]) &&
+  !('recent' in externallyVisible), 'external reads return only authorized accepted summaries')
+assert((await post('study-profile.review', { id: proposedProfile.data.id, action: 'accept', expectedRevision: 0 })).status === 409,
+  'review requires the current owner-visible profile revision')
+assert((await post('study-profile.review', { id: proposedProfile.data.id, action: 'accept', expectedRevision: 1,
+  entry: { summary: 'Edited by owner during review' } })).status === 200 &&
+  (await profileView()).profiles.longTerm.entries[0].summary === 'Edited by owner during review', 'review can edit a suggestion before accepting it')
+const outstanding = await requestTool(groupRoot, groupKit, 'study_profile_update', { ...profileEntry, topic: 'Pending change' })
+assert(outstanding.ok && (await externalProfile('longTerm', 'submit', false)).status === 200 &&
+  !(await profileView()).pending.length, 'revoking submissions drops their pending changes and leaves the read grant alone')
+assert((await requestTool(groupRoot, groupKit, 'study_profile_read', {})).data.longTerm.entries.length === 1 &&
+  (await externalProfile('longTerm', 'read', false)).status === 200 && !groupExternal(['status']).profileShared,
+  'revoking the final profile permission removes the dedicated external scope')
+assert((await post('study-profile.remove', { kind: 'longTerm', expectedRevision: 2, confirm: true })).status === 200 &&
+  !(await profileView()).profiles.longTerm.entries.length, 'clearing the profile removes approved content')
 const missingHabits = runExternalNode(process.execPath, [groupKit, 'habits'], { cwd: groupRoot, encoding: 'utf8', windowsHide: true })
 assert(missingHabits.status !== 0 && missingHabits.stderr.includes('not shared'),
   'sharing a parent never shares private habit data without authorization')
@@ -2347,8 +2428,13 @@ const scopedOverview = (await requestTool(groupRoot, groupKit, 'study_overview',
 assert(scopedOverview.mistakes.some((mistake) => mistake.id === groupedMistake.json.data.id) &&
   !scopedOverview.mistakes.some((mistake) => mistake.id === citedMistake.id),
   'the external study overview shows this group’s mistakes without leaking unrelated courses')
-assert([...tools.keys()].filter((name) => name.startsWith('study_')).every((name) => catalog.some((tool) => tool.name === name)),
+await externalProfile('recent', 'read')
+await externalProfile('recent', 'submit')
+const profileEnabledCatalog = (await requestTool(groupRoot, groupKit, 'tools')).data.tools
+assert([...tools.keys()].filter((name) => name.startsWith('study_')).every((name) => profileEnabledCatalog.some((tool) => tool.name === name)),
   'the external discovery list provides an interface or equivalent for every native study tool')
+await externalProfile('recent', 'read', false)
+await externalProfile('recent', 'submit', false)
 assert(catalog.every((tool) => tool.parameters?.type === 'object') &&
   catalog.find((tool) => tool.name === 'study_answer').parameters.required.includes('roundId') &&
   catalog.find((tool) => tool.name === 'study_report_activity').parameters.required.includes('spans'),
@@ -2540,6 +2626,18 @@ const externalSpans = { spans: [{ from: atExternal - 70000, to: atExternal - 350
 assert((await requestTool(sharedRoot, standaloneKit, 'study_report_activity', externalSpans)).data.recorded &&
   !(await requestTool(sharedRoot, standaloneKit, 'study_report_activity', externalSpans)).data.recorded,
   'reported external activity uses the existing interval deduplication')
+const delayedEnd = Date.now() - 12 * 60000
+const delayedResult = (await requestTool(sharedRoot, standaloneKit, 'study_report_activity', {
+  spans: [{ from: delayedEnd - 91000, to: delayedEnd }, { from: delayedEnd - 100000, to: delayedEnd - 80000 },
+    { from: delayedEnd - 25 * 3600000, to: delayedEnd - 25 * 3600000 + 1000 },
+    { from: delayedEnd - 3 * 3600000, to: delayedEnd }, { from: delayedEnd, to: delayedEnd }],
+})).data
+assert(delayedResult.recordedSeconds === 100 && delayedResult.spans.map(({ status }) => status).join() ===
+  'recorded,recorded,too_old,too_long,invalid', 'external activity accepts a 91s span reported 12 minutes late, merges overlaps and reports rejections')
+const delayedReplay = (await requestTool(sharedRoot, standaloneKit, 'study_report_activity', {
+  spans: [{ from: delayedEnd - 100000, to: delayedEnd }],
+})).data
+assert(!delayedReplay.recorded && delayedReplay.spans[0].status === 'duplicate', 'replaying a delayed report does not change study time')
 await externalPermissions(shareInPlace.json.data.id, 'habits')
 assert(externalTool(sharedRoot, ['habits']).externalMinutes >= 1, 'the approved summary distinguishes reported external time')
 await post('external-study.detach', { id: shareInPlace.json.data.id })
@@ -2567,13 +2665,13 @@ const afterRestore = (await restoreRequest('GET', 'export')).json.data
 assert(Object.entries(backup.tables).every(([name, rows]) => afterRestore.tables[name].length === rows.length) &&
   Object.entries(backup.assets).every(([name, bytes]) => afterRestore.assets[name] === bytes),
   'all backup table groups, linked external workspace records and background bytes make the round trip')
-await restoreRequest('POST', 'item.update', { id: monthly.id, patch: { title: 'Newer local edit' } })
+await restoreRequest('POST', 'item.update', { id: monthlyTask.id, patch: { title: 'Newer local edit' } })
 await restoreRequest('POST', 'ui.save', { skins: { 'Local legacy skin': { skin: 'default', appearance: { surface: 0.32 } } } })
 const secondRestore = await restoreRequest('POST', 'import', { payload: { ...backup, ui: { ...backup.ui,
   skinProfiles: { ...backup.ui.skinProfiles, 'user:Local legacy skin': { skin: 'clawd', appearance: { surface: 0.75 } } },
 } } })
 assert(secondRestore.json.data.added === 0 && secondRestore.json.data.restored === 0 &&
-  (await restoreRequest('GET', 'snapshot')).json.data.items.some((item) => item.id === monthly.id && item.title === 'Newer local edit'),
+  (await restoreRequest('GET', 'snapshot')).json.data.items.some((item) => item.id === monthlyTask.id && item.title === 'Newer local edit'),
   'repeated restore preserves local edits and never duplicates learning progress')
 const locallyStyled = (await restoreRequest('GET', 'ui')).json.data
 assert(locallyStyled.skins['Local legacy skin'].appearance.surface === 0.32 && !Object.hasOwn(locallyStyled.skinProfiles, 'user:Local legacy skin'),
@@ -2634,6 +2732,29 @@ const recreatedPreview = (await restoreRequest('POST', 'external-study.preview',
 assert(recreatedCourse.status === 200 && recreatedCourse.json.data.dshOnly &&
   (await restoreRequest('POST', 'external-study.attach', { ...recreatedShare, revision: recreatedPreview.revision, append: true })).status === 200,
   'retired group and course folders can be registered again without replacing their files')
+
+await restoreRequest('POST', 'settings.save', { patch: { weekdayWindows: '00:00-23:59', weekendWindows: '00:00-23:59' } })
+const periodicTitle = 'A task with recurring reminders'
+const periodic = (await restoreRequest('POST', 'item.add', { title: periodicTitle,
+  startAt: new Date(2030, 10, 4, 10).toISOString(), recurrence: { freq: 'daily' } })).json.data
+const periodicDb = new DatabaseSync(join(process.env.DSH_HOME, 'life-planner', 'data.db'))
+const scanPeriodic = (day, hour) => restoreRequest('POST', 'dev.scan', { at: new Date(2030, 10, day, hour).toISOString() })
+const periodicQueue = () => periodicDb.prepare('SELECT id,delivered_at FROM notifications WHERE item_id=?').all(periodic.id)
+await scanPeriodic(4, 9)
+assert(periodicQueue().length === 0, 'a recurring reminder waits for its configured start time')
+await scanPeriodic(4, 10)
+const firstPeriodic = periodicQueue()
+assert(firstPeriodic.length === 1, 'a recurring reminder enqueues for the original task')
+await restoreRequest('POST', 'notifications.ack', { ids: [firstPeriodic[0].id] })
+await scanPeriodic(4, 12)
+assert(periodicQueue().length === 1, 'the same recurrence slot does not notify twice')
+await scanPeriodic(8, 10)
+assert(periodicQueue().length === 2, 'after missed days only one new reminder is enqueued for the same task')
+await restoreRequest('POST', 'item.board', { id: periodic.id, column: 'done' })
+assert(periodicQueue().every((note) => note.delivered_at) &&
+  periodicDb.prepare('SELECT COUNT(*) AS n FROM items WHERE title=?').get(periodicTitle).n === 1,
+  'completing from the board clears pending reminders without creating a task')
+periodicDb.close()
 
 console.log('\nsmoke test passed')
 // The host half starts its minute tick; this harness has no teardown, so exit.

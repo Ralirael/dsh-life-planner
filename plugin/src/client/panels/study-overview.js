@@ -27,20 +27,11 @@ function StudyOverview(props) {
   const t = props.t;
   // The learning data comes from the parent page, which every tab shares.
   const data = props.data || null;
-  const [tip, setTip] = React.useState(null);
+  const tip = props.advice?.tip;
   const [error, setError] = React.useState('');
   const [studyTasks, setStudyTasks] = React.useState(null);
   const [progressError, setProgressError] = React.useState('');
-  const loadTip = () => api('tip').then(setTip).catch((err) => setError(err.message));
-  const reload = () => {
-    if (typeof props.onReload === 'function') props.onReload();
-    return loadTip();
-  };
-  React.useEffect(() => {
-    loadTip();
-    const timer = setInterval(loadTip, 30000);
-    return () => clearInterval(timer);
-  }, []);
+  const reload = () => props.onReload?.();
   React.useEffect(() => {
     let active = true;
     const loadProgress = () => {
@@ -155,12 +146,14 @@ function StudyOverview(props) {
         ),
     )),
     ),
-    h('details', { className: 'lp-card lp-study-advice' },
-      h('summary', null,
-        h('strong', null, t('studyTipTitle')),
-        tip ? h('span', { className: 'lp-meta' }, t(tip.source === 'deepseek' ? 'tipDeepSeek' : 'tipLocal')) : null,
-        h('span', { className: 'lp-advice-excerpt' }, adviceExcerpt(adviceLines) || t('tipPending'))),
-      h('div', { className: 'lp-advice-copy' }, ...adviceBlocks(adviceLines))),
+    h('section', { className: 'lp-card lp-study-advice' },
+      h('details', null,
+        h('summary', null,
+          h('strong', null, t('studyTipTitle')),
+          tip ? h('span', { className: 'lp-meta' }, t(tip.source === 'deepseek' ? 'tipDeepSeek' : 'tipLocal')) : null,
+          h('span', { className: 'lp-advice-excerpt' }, adviceExcerpt(adviceLines) || t('tipPending'))),
+        h('div', { className: 'lp-advice-copy' }, ...adviceBlocks(adviceLines))),
+      props.advice && h(StudyAdviceRefresh, { t, advice: props.advice })),
     subjects.map((subject) =>
       h(
         'div',

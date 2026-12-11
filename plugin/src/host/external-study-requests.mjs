@@ -50,7 +50,7 @@ export function createExternalStudyRequests({ folders, grantFor, hasGrants, exec
     const root = folder.groupId ? config?.root : config?.activeRoot
     const scopes = new Map()
     if (!config?.active || config.id !== folder.id || typeof root !== 'string' || relative(folder.path, root)) return scopes
-    for (const [scope, key] of [['tools', 'toolGrant'], ['planning', 'planningGrant']]) {
+    for (const [scope, key] of [['tools', 'toolGrant'], ['planning', 'planningGrant'], ['profile', 'profileGrant']]) {
       const grant = grantFor(folder.id, folder.path, scope)
       if (grant && grant === config[key]) scopes.set(scope, grant)
     }
@@ -79,7 +79,7 @@ export function createExternalStudyRequests({ folders, grantFor, hasGrants, exec
       }
       const at = Date.parse(request.createdAt)
       if (!Number.isFinite(at) || at > Date.now() + 30000 || Date.now() - at > maxAge) throw new Error('This request has expired.')
-      const data = await execute(folder, request.name, request.args, scope, scopes)
+      const data = await execute(folder, request.name, request.args, scope, scopes, id)
       publish({ data, ok: true })
       finalized = true
     } catch (error) {

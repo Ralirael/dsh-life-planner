@@ -165,6 +165,7 @@ function status() {
     habitsShared: settings.habits?.day === today,
     toolsShared: Boolean(settings.toolGrant),
     planningShared: Boolean(settings.planningGrant),
+    profileShared: Boolean(settings.profileGrant),
   }
 }
 

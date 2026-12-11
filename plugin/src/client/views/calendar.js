@@ -307,15 +307,13 @@ function CalendarView(props) {
           cells.map((cell, index) => {
             const list = byDay.get(cell.key) || [];
             const open = openEntries(list);
-            const shown = open.slice(0, 2);
-            const hidden = open.length - shown.length;
+            const shown = topTask(list);
             // The month block is a staircase, not a rectangle: give each
             // in-month cell the sides its dimmed neighbours cannot draw.
             const leftEdge = cell.inMonth && (index % 7 === 0 || !(cells[index - 1] || {}).inMonth);
             const rightEdge = cell.inMonth && (index % 7 === 6 || !(cells[index + 1] || {}).inMonth);
             const topEdge = cell.inMonth && (index < 7 || !(cells[index - 7] || {}).inMonth);
             const bottomEdge = cell.inMonth && (index >= 35 || !(cells[index + 7] || {}).inMonth);
-            const topPriority = open.reduce((best, entry) => Math.max(best, priorityOf(entry)), -1);
             return h(
               'div',
               {
@@ -323,7 +321,7 @@ function CalendarView(props) {
                 className: 'lp-cell',
                 tabIndex: 0,
                 role: 'button',
-                'data-priority': topPriority >= 0 && cell.inMonth ? toneOf(topPriority).key : undefined,
+                'data-priority': shown && cell.inMonth ? toneOf(priorityOf(shown)).key : undefined,
                 'data-dim': String(!cell.inMonth),
                 'data-today': String(cell.isToday),
                 'data-selected': String(cell.key === selectedKey),
@@ -341,10 +339,7 @@ function CalendarView(props) {
                 h('span', { className: 'lp-num' }, String(cell.day)),
                 open.length > 0 ? h('span', { className: 'lp-count' }, String(open.length)) : null,
               ),
-              shown.map((entry) =>
-                h('div', { key: entry.id, className: 'lp-cell-title', title: entry.title }, entry.title),
-              ),
-              hidden > 0 ? h('div', { className: 'lp-cell-more' }, `+${hidden}`) : null,
+              shown ? h('div', { className: 'lp-cell-title', title: shown.title }, shown.title) : null,
             );
           }),
         ),

@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { KIT, entry } from './study-workspace-protocol.mjs'
 import { isPlanningTool } from './planning-tool-names.mjs'
+import { PROFILE_TOOLS } from './study-profile.mjs'
 
 const sharedTools = new Set([
   'study_overview', 'study_add_subject', 'study_update_subject', 'study_add_topic', 'study_set_mastery',
@@ -84,7 +85,7 @@ export function createExternalStudyTools(store, definitions, permission) {
     study_habits: 'Return the 14-day habit summary if separately authorized for this workspace.',
     study_run_program: 'Use the local run <file.mjs> command from the course workspace. From a parent use course <taskId> run <file.mjs>. The DSH host does not execute external script source.',
     study_mistake_list: 'Return mistakes for the selected shared course.',
-    study_report_activity: 'Record actual recent foreground activity measured by an external app. Pass taskId and spans of {from,to} in epoch milliseconds. Never estimate spans from chat timestamps.',
+    study_report_activity: 'Record measured foreground activity for the previous 24 hours. Pass taskId and spans of {from,to} in epoch milliseconds, at most 2 hours per span and 32 spans per request. Read each result status. Never estimate spans from chat timestamps.',
   }
   const catalog = [...sharedTools, ...courseTools, ...bridgedOperations].map((name) => {
     const original = definitionsByName.get(name)
@@ -102,9 +103,28 @@ export function createExternalStudyTools(store, definitions, permission) {
   const planningCatalog = definitions.filter(({ definition }) => isPlanningTool(definition.name))
     .map(({ definition: { name, description, parameters } }) => ({ name, description, parameters }))
 
-  return async function execute(folder, name, args, scope, scopes) {
+  return async function execute(folder, name, args, scope, scopes, requestId) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be a JSON object.')
-    if (name === 'tools') return { tools: [...(scopes.has('tools') ? catalog : []), ...(scopes.has('planning') ? planningCatalog : [])] }
+    const access = scopes.has('profile') ? permission.profileAccess(folder.id, folder.path) : null
+    if (name === 'tools') {
+      const profileTools = PROFILE_TOOLS.filter((tool) =>
+        (tool === 'study_profile_read' ? access?.read : access?.submit)?.length)
+        .map((tool) => {
+          const { name, description, parameters } = definitionsByName.get(tool)
+          if (tool === 'study_profile_read') return { name, description, parameters }
+          const { expectedRevision, ...properties } = parameters.properties
+          return { name, description: 'Submit one profile change for the user to review.', parameters: {
+            ...parameters, properties, required: parameters.required.filter((key) => key !== 'expectedRevision'),
+          } }
+        })
+      return { tools: [...(scopes.has('tools') ? catalog : []), ...(scopes.has('planning') ? planningCatalog : []), ...profileTools] }
+    }
+    if (PROFILE_TOOLS.includes(name)) {
+      if (scope !== 'profile') throw new Error('Enable the corresponding profile permission in DSH first.')
+      if (name === 'study_profile_read') return store.studyProfile.readFor('external', access?.read || [])
+      if (!access?.submit.includes(args.kind)) throw new Error('Profile submissions are not authorized for this category.')
+      return store.studyProfile.propose(args, folder, requestId)
+    }
     if (isPlanningTool(name)) {
       if (scope !== 'planning') throw new Error('Authorize planning tools for this workspace in DSH first.')
       return definitionsByName.get(name).execute(args)
@@ -217,7 +237,7 @@ export function createExternalStudyTools(store, definitions, permission) {
       case 'study_mistake_list':
         return { mistakes: store.mistakeList().filter((mistake) => mistake.taskId === task.id) }
       case 'study_report_activity':
-        result = store.recordStudyActivity('external-study:' + task.id, args.spans, new Date())
+        result = store.recordExternalStudyActivity(task.id, args.spans, new Date())
         break
       case 'study_mistake_add':
         result = store.addMistake({ ...values, subjectId: task.subjectId }, args.sources)

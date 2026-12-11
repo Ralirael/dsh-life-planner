@@ -6,7 +6,8 @@ import { entry, KIT, STUDY_TOOL_RESULT_AGE_MS, TOOL_REQUESTS, WORKSPACE_ID, writ
 import { isPlanningTool } from './planning-tool-names.mjs'
 
 export async function studyToolClient(root, settings, command, params) {
-  if (!settings.toolGrant && !settings.planningGrant) throw new Error('Enable study or planning tools for this workspace in DSH first.')
+  const grants = [settings.toolGrant, settings.planningGrant, settings.profileGrant].filter(Boolean)
+  if (!grants.length) throw new Error('Enable study, planning or profile access for this workspace in DSH first.')
   const names = [KIT, TOOL_REQUESTS]
   const queue = join(root, ...names)
   mkdirSync(queue, { recursive: true })
@@ -19,8 +20,9 @@ export async function studyToolClient(root, settings, command, params) {
   const name = command === 'tools' ? 'tools' : params[0]
   const planning = isPlanningTool(name)
   if (!name || (name !== 'tools' && !planning && !/^study_[a-z_]{1,52}$/.test(name))) throw new Error('Pass a study tool name or planning tool name from the tools list.')
-  const grant = name === 'tools' ? settings.planningGrant || settings.toolGrant : planning ? settings.planningGrant : settings.toolGrant
-  if (!grant) throw new Error(`Enable ${planning ? 'planning' : 'study'} tools for this workspace in DSH first.`)
+  const profile = name === 'study_profile_read' || name === 'study_profile_update'
+  const grant = name === 'tools' ? grants[0] : planning ? settings.planningGrant : profile ? settings.profileGrant : settings.toolGrant
+  if (!grant) throw new Error(`Enable ${planning ? 'planning' : profile ? 'profile' : 'study'} access for this workspace in DSH first.`)
   const input = params[1]
   let args = {}
   if (input === '-') {
@@ -54,7 +56,7 @@ export async function studyToolClient(root, settings, command, params) {
         return { id, ok: false, error: 'This result has expired. Check the study data before retrying a write.' }
       }
       const next = JSON.parse(readFileSync(file, 'utf8'))
-      if (!next.grant || (next.grant !== settings.toolGrant && next.grant !== settings.planningGrant)) throw new Error('This result belongs to a previous authorization.')
+      if (!grants.includes(next.grant)) throw new Error('This result belongs to a previous authorization.')
       const { grant: savedGrant, ...response } = next
       return response
     }
