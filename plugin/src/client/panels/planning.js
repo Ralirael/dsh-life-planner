@@ -40,7 +40,7 @@ function Panel(props) {
       clearTimeout(second);
     };
   }, []);
-  const [tab, setTab] = React.useState('calendar');
+  const [tab, setTab] = React.useState(props.initialTab || 'calendar');
   const [pageRef, scheme] = usePageScheme();
 
   const [snapshot, setSnapshot] = React.useState(cached ? cached.snapshot : null);
@@ -333,12 +333,15 @@ function Panel(props) {
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'board'), onClick: () => setTab('board') }, t('tabBoard')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'plan'), onClick: () => setTab('plan') }, t('tabPlan')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'archive'), onClick: () => setTab('archive') }, t('tabArchive')),
+        props.conversationPermissions ? h('button', { className: 'lp-tab', 'data-active': String(tab === 'permissions'),
+          onClick: () => setTab('permissions') }, t('tabConversationPermissions')) : null,
       ),
       h('button', { className: 'lp-btn-ghost', onClick: () => setSettingsOpen('tags') }, t('settings')),
       h('button', { className: 'lp-btn-ghost', onClick: () => setEditor({ kind: 'task', title: '' }) }, t('newItem')),
     ),
     error ? h('div', { className: 'lp-err', style: { padding: '0 16px' } }, error) : null,
     !snapshot && !error ? h('div', { className: 'lp-meta', style: { padding: '10px 16px' } }, t('loading')) : null,
+    tab === 'permissions' && props.conversationPermissions ? h(ConversationPermissions, { t }) : null,
     tab === 'calendar'
       ? h(CalendarView, {
           t,

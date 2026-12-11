@@ -36,9 +36,9 @@ const [, , browser] = await Promise.all([
 ])
 const css = await readFile(join(here, 'src/view.css'), 'utf8')
 const js = browser.outputFiles[0].text.replace(/<\/script/gi, '<\\/script')
-for (const [page, title] of [['planning', '规划'], ['study', '学习']]) {
+for (const [page, title] of [['planning', '规划'], ['study', '学习'], ['permissions', '对话权限']]) {
   const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${css}</style><main id="root" data-panel="${page}">正在连接本机插件…</main><script type="module">${js}</script></html>`
   await writeFile(join(dist, `${page}.html`), html)
 }
 await writeFile(join(dist, 'server.mjs'), "import './server.cjs'\n")
-console.log('Built the ChatGPT Desktop server and two shared planner panels.')
+console.log('Built the ChatGPT Desktop server, shared planner panels and chat permissions view.')

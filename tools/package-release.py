@@ -60,7 +60,7 @@ def validate_dsh(files):
 
 
 def validate_chatgpt(files):
-    for name in ("server.mjs", "server.cjs", "planning.html", "study.html", "planner/index.js", "planner/dependencies.mjs"):
+    for name in ("server.mjs", "server.cjs", "planning.html", "study.html", "permissions.html", "planner/index.js", "planner/dependencies.mjs"):
         if f"chatgpt-plugin/dist/{name}" not in files:
             raise ValueError(f"Run the ChatGPT build first; missing {name}")
 

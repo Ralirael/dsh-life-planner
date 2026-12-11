@@ -100,11 +100,14 @@ try {
   ui.applySkin(ui.currentSkin())
   ui.initializePlannerAppearance()
   window.addEventListener('pagehide', ui.watchSharedAppearance(), { once: true })
-  if (root.dataset.panel === 'planning') {
+  const isStudy = root.dataset.panel === 'study'
+  if (!isStudy) {
     const reminderTicker = ui.startBackgroundReminders(t)
     window.addEventListener('pagehide', () => clearInterval(reminderTicker), { once: true })
   } else trackPanelTime(ui)
-  createRoot(root).render(React.createElement(root.dataset.panel === 'study' ? ui.StudyPanel : ui.Panel, { t }))
+  createRoot(root).render(React.createElement(isStudy ? ui.StudyPanel : ui.Panel, {
+    t, conversationPermissions: !isStudy, initialTab: root.dataset.panel === 'permissions' ? 'permissions' : 'calendar',
+  }))
 } catch {
   root.textContent = '无法连接本机 Life Planner。请确认本地插件已启用，再重新打开面板。'
 }

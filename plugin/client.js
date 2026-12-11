@@ -100,6 +100,17 @@ const DICTS = {
     tipDeepSeek: "DeepSeek 今日建议",
     tipChatGPT: "ChatGPT 今日建议",
     localPlannerSync: "本机插件同步",
+    tabConversationPermissions: "对话权限",
+    conversationPermissionsHint: "权限默认关闭，修改只对所选对话生效。列表只显示已登记或用过插件的对话。",
+    conversationPermissionsEmpty: "还没有已登记的对话。在会话侧面板打开「对话权限」，或请 ChatGPT 登记当前对话。",
+    conversationEntry: "对话 {code}",
+    conversationName: "对话备注名",
+    "conversationScope_planning-read": "读取规划",
+    "conversationScope_planning-write": "编辑规划",
+    conversationScope_study: "学习工具",
+    conversationScope_profile: "学习画像",
+    conversationScope_advice: "今日建议",
+    "conversationScope_study-time": "修正学习时长",
     localPlannerConflict: "检测到两套已有数据，暂时保留各自的数据。",
     localPlannerShared: "已与另一端共用此电脑上的面板数据。",
     localPlannerSolo: "正在使用本机数据，可独立运行。",
@@ -712,6 +723,17 @@ const DICTS = {
     tipDeepSeek: "DeepSeek daily advice",
     tipChatGPT: "ChatGPT daily advice",
     localPlannerSync: "On-device sync",
+    tabConversationPermissions: "Chat permissions",
+    conversationPermissionsHint: "Permissions are off by default and apply to the selected chat. Only registered chats and chats that have used the plugin appear here.",
+    conversationPermissionsEmpty: "No chats have registered. Open Chat permissions from the chat side panel, or ask ChatGPT to register this chat.",
+    conversationEntry: "Chat {code}",
+    conversationName: "Chat label",
+    "conversationScope_planning-read": "Read plans",
+    "conversationScope_planning-write": "Edit plans",
+    conversationScope_study: "Study tools",
+    conversationScope_profile: "Learner profile",
+    conversationScope_advice: "Daily advice",
+    "conversationScope_study-time": "Correct study time",
     localPlannerConflict: "Two existing data stores were found. Both have been kept separate.",
     localPlannerShared: "Both plugins share this computer’s panel data.",
     localPlannerSolo: "Using this computer’s own data independently.",
@@ -1751,6 +1773,11 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-settings-background+.lp-settings-background{border-top:1px solid var(--dsw-alias-border-l2);padding-top:12px;}
 .lp-settings-group .lp-field>span:first-child{display:block;min-height:1lh;}
 .lp-settings-group .lp-field>.lp-input,.lp-settings-group .lp-field>.lp-select{min-width:0;width:100%;}
+.lp-conversations-page>p:first-child{margin-block:0 14px;}
+.lp-conversations-list{display:grid;gap:12px;}
+.lp-conversations-heading,.lp-conversations-rename,.lp-conversations-scopes{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;}
+.lp-conversations-scopes{border:0;padding:8px 0 0;margin:0;}
+.lp-conversations-scopes label{display:inline-flex;align-items:center;gap:5px;}
 @media (prefers-reduced-motion: reduce){.lp-page *{transition:none !important;}}
 `;
 
@@ -5714,6 +5741,59 @@ function CalendarView(props) {
   );
 }
 
+// ---- views/conversation-permissions.js ----
+function ConversationPermissions({ t }) {
+  const [state, setState] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [editing, setEditing] = React.useState(null);
+  const [label, setLabel] = React.useState('');
+  const generation = React.useRef(0);
+  useVisibleRefresh((active) => {
+    if (busy) return;
+    const request = ++generation.current;
+    api('conversation.permissions', undefined, { fresh: true })
+      .then((data) => { if (active() && request === generation.current) { setState(data); setError(''); } })
+      .catch((failure) => { if (active() && request === generation.current) setError(failure.message); });
+  }, 6000, true, true);
+
+  const update = (input, closeEditor = false) => {
+    generation.current += 1;
+    setBusy(true);
+    setError('');
+    api('conversation.permissions', input).then((data) => {
+      setState(data);
+      if (closeEditor) setEditing(null);
+    }).catch((failure) => setError(failure.message)).finally(() => setBusy(false));
+  };
+  return h('div', { className: 'lp-body lp-conversations-page' },
+    h('p', { className: 'lp-meta' }, t('conversationPermissionsHint')),
+    error ? h('p', { className: 'lp-err', role: 'alert' }, error) : null,
+    state?.chats.length ? h('div', { className: 'lp-conversations-list' }, state.chats.map((chat) => {
+      const title = chat.label || t('conversationEntry').replace('{code}', chat.id.slice(0, 8));
+      return h('section', { key: chat.id, className: 'lp-card' },
+        h('div', { className: 'lp-conversations-heading' },
+          editing === chat.id ? h('form', { className: 'lp-conversations-rename', onSubmit: (event) => {
+            event.preventDefault();
+            update({ id: chat.id, label }, true);
+          } },
+            h('input', { className: 'lp-input', value: label, maxLength: 80, autoFocus: true, 'aria-label': t('conversationName'),
+              onChange: (event) => setLabel(event.target.value) }),
+            h('button', { className: 'lp-btn', type: 'submit', disabled: busy }, t('save')),
+            h('button', { className: 'lp-btn-ghost', type: 'button', onClick: () => setEditing(null) }, t('cancel'))) :
+            h(React.Fragment, null,
+              h('strong', null, title),
+              h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
+                onClick: () => { setLabel(chat.label); setEditing(chat.id); } }, t('rename'))),
+          h('span', { className: 'lp-meta' }, new Date(chat.lastUsed).toLocaleString())),
+        h('fieldset', { className: 'lp-conversations-scopes', 'aria-label': title, disabled: busy },
+          state.scopes.map((scope) => h('label', { key: scope },
+            h('input', { type: 'checkbox', checked: chat.granted.includes(scope), onChange: (event) => {
+              update({ id: chat.id, scope, enabled: event.target.checked });
+            } }), t(`conversationScope_${scope}`)))));
+    })) : h('div', { className: 'lp-empty' }, t(state ? 'conversationPermissionsEmpty' : 'loading')));
+}
+
 // ---- views/tree.js ----
 function TreeView(props) {
   const t = props.t;
@@ -7863,7 +7943,7 @@ function Panel(props) {
       clearTimeout(second);
     };
   }, []);
-  const [tab, setTab] = React.useState('calendar');
+  const [tab, setTab] = React.useState(props.initialTab || 'calendar');
   const [pageRef, scheme] = usePageScheme();
 
   const [snapshot, setSnapshot] = React.useState(cached ? cached.snapshot : null);
@@ -8156,12 +8236,15 @@ function Panel(props) {
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'board'), onClick: () => setTab('board') }, t('tabBoard')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'plan'), onClick: () => setTab('plan') }, t('tabPlan')),
         h('button', { className: 'lp-tab', 'data-active': String(tab === 'archive'), onClick: () => setTab('archive') }, t('tabArchive')),
+        props.conversationPermissions ? h('button', { className: 'lp-tab', 'data-active': String(tab === 'permissions'),
+          onClick: () => setTab('permissions') }, t('tabConversationPermissions')) : null,
       ),
       h('button', { className: 'lp-btn-ghost', onClick: () => setSettingsOpen('tags') }, t('settings')),
       h('button', { className: 'lp-btn-ghost', onClick: () => setEditor({ kind: 'task', title: '' }) }, t('newItem')),
     ),
     error ? h('div', { className: 'lp-err', style: { padding: '0 16px' } }, error) : null,
     !snapshot && !error ? h('div', { className: 'lp-meta', style: { padding: '10px 16px' } }, t('loading')) : null,
+    tab === 'permissions' && props.conversationPermissions ? h(ConversationPermissions, { t }) : null,
     tab === 'calendar'
       ? h(CalendarView, {
           t,

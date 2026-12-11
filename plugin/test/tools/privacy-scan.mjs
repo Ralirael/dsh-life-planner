@@ -46,7 +46,7 @@ const skipExtensions = new Set(['.webp', '.png', '.jpg', '.jpeg', '.gif', '.ico'
 const skipFiles = new Set(['privacy-scan.mjs'])
 
 function generatedNumericConstant(file, kind, value, context) {
-  if (!/^chatgpt-plugin[\\/]dist[\\/](?:planning\.html|study\.html|server\.cjs)$/.test(file)) return false
+  if (!/^chatgpt-plugin[\\/]dist[\\/](?:(?:planning|study|permissions)\.html|server\.cjs)$/.test(file)) return false
   if (kind === 'bank-card') {
     return (value === '34028234663852886' && /float32:\[-34028234663852886e22,34028234663852886e22\]/.test(context)) ||
       (value === '4028234663852886' && context.includes('3.4028234663852886e38')) ||

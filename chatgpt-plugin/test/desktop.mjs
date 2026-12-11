@@ -90,6 +90,29 @@ try {
     }
     const panelData = descriptions.find(({ name }) => name === 'life_planner_panel_request')
     assert.deepEqual(panelData._meta.ui.visibility, ['app'])
+    const chatPermissionTool = descriptions.find(({ name }) => name === 'life_planner_open_permissions')
+    assert.ok(chatPermissionTool._meta['openai/ui'].entrypoints.some(({ type }) => type === 'thread'))
+    const chatMeta = { 'openai/session': 'fixture-current-chat', 'openai/subject': 'fixture-user' }
+    const otherMeta = { ...chatMeta, 'openai/session': 'fixture-other-chat' }
+    const model = (name, args = {}, meta = chatMeta) => client.callTool({ name, arguments: args, _meta: meta })
+    assert.equal((await model('planner_overview', {}, {})).isError, true, 'chat metadata is required')
+    assert.equal((await model('planner_overview')).isError, true, 'a new chat has no planning data access')
+    const registered = JSON.parse((await model('life_planner_register_conversation')).content[0].text)
+    const closedChatter = (await call('conversation.permissions')).chats.find(({ id }) => id.startsWith(registered.code))
+    assert.deepEqual(closedChatter.granted, [])
+    const grant = (scope, enabled = true) => call('conversation.permissions', { id: closedChatter.id, scope, enabled })
+    const named = await call('conversation.permissions', { id: closedChatter.id, label: '独立测试对话' })
+    assert.equal(named.chats[0].label, '独立测试对话')
+    await grant('planning-read')
+    assert.ok(!(await model('planner_overview')).isError)
+    assert.equal((await model('planner_overview', {}, otherMeta)).isError, true, 'a grant cannot leak into another chat')
+    assert.equal((await model('item_add', { title: '权限回归测试' })).isError, true, 'read permission cannot change planning data')
+    await grant('planning-write')
+    assert.ok(!(await model('item_add', { title: '权限回归测试' })).isError)
+    assert.ok((await call('snapshot')).items.some(({ title }) => title === '权限回归测试'))
+    await grant('planning-write', false)
+    assert.equal((await model('item_add', { title: '撤销权限后提交' })).isError, true)
+    for (const scope of ['study', 'profile', 'advice', 'study-time']) await grant(scope)
     const created = await call('item.add', { title: '模版任务', priority: 7 })
     assert.ok((await call('snapshot')).items.some(({ id }) => id === created.id))
     assert.deepEqual(await call('study-tasks'), [])
@@ -117,9 +140,9 @@ try {
         call('item.depends', { id: created.id, dependsOn: [other.id] }).then(() => ({ ok: true }), () => ({ ok: false })),
       ])
       assert.equal(changes.filter(({ ok }) => ok).length, 1, 'concurrent cross-host mutations cannot commit a dependency cycle')
-      const advice = await client.callTool({ name: 'life_planner_advice_input', arguments: {} })
+      const advice = await model('life_planner_advice_input')
       const { day } = JSON.parse(advice.content[0].text)
-      const saved = await client.callTool({ name: 'life_planner_advice_save', arguments: { day, text: '先处理当天最重要的一项任务。' } })
+      const saved = await model('life_planner_advice_save', { day, text: '先处理当天最重要的一项任务。' })
       assert.equal(JSON.parse(saved.content[0].text).saved, true)
       assert.equal((await dsh.request('tip')).data.source, 'chatgpt')
       const adviceDb = new DatabaseSync(join(toolRoot, 'data', 'data.db'), { readOnly: true })
@@ -132,7 +155,7 @@ try {
       const measured = await call('habit.chatgpt', { action: 'measure', spans: [span] })
       assert.equal(measured.recordedSeconds, 20)
       const adjust = async (action, spans) => {
-        const result = await client.callTool({ name: 'life_planner_correct_study_time', arguments: { action, evidence: 'user', spans } })
+        const result = await model('life_planner_correct_study_time', { action, evidence: 'user', spans })
         return JSON.parse(result.content[0].text)
       }
       assert.equal((await adjust('add', [span])).recordedSeconds, 0, 'measured time and model correction do not count twice')
@@ -144,17 +167,20 @@ try {
       const profile = await dsh.request('study-profile.edit', { kind: 'longTerm', topic: '资料示例', summary: '合成学习观察', expectedRevision: 0 })
       assert.equal(profile.ok, true)
       assert.equal((await dsh.request('study-profile.permission', { consumer: 'dsh', kind: 'longTerm', enabled: true })).ok, true)
-      const readProfile = async () => JSON.parse((await client.callTool({ name: 'study_profile_read', arguments: {} })).content[0].text)
+      const readProfile = async () => JSON.parse((await model('study_profile_read')).content[0].text)
       assert.deepEqual(await readProfile(), {}, 'model access flags are independent of on-device profile sync')
       assert.equal((await call('study-profile')).profiles.longTerm.entries[0].summary, '合成学习观察')
       await call('study-profile.permission', { consumer: 'chatgpt', kind: 'longTerm', enabled: true })
       assert.equal((await readProfile()).longTerm.entries[0].summary, '合成学习观察')
-      const lessons = await client.callTool({ name: 'study_task_list', arguments: {} })
+      const lessons = await model('study_task_list')
       assert.deepEqual(JSON.parse(lessons.content[0].text), { tasks: [] })
     } finally { dsh.close() }
   })
-  await withDesktop(toolRoot, toolHome, async (_client, call) => {
+  await withDesktop(toolRoot, toolHome, async (client, call) => {
     assert.ok((await call('snapshot')).items.some(({ title }) => title === '交叉编辑'))
+    const read = await client.callTool({ name: 'planner_overview', arguments: {},
+      _meta: { 'openai/session': 'fixture-current-chat', 'openai/subject': 'fixture-user' } })
+    assert.ok(!read.isError, 'chat permissions survive a server restart')
   })
   console.log('Desktop MCP panels, local storage, and isolated adoption tests passed.')
 } finally { rmSync(testRoot, { recursive: true, force: true }) }

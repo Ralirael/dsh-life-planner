@@ -5326,7 +5326,7 @@ export function apply(ctx, config = {}) {
   return activatePlanner(ctx, config)
 }
 
-export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dshHome, background } = {}) {
+export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dshHome, background, registerDesktopTool } = {}) {
   runtimeHost = host
   const installation = !DEV || host === 'chatgpt' || localRoot
     ? registerLocalInstallation({ host, root: localRoot, dshHome: dshHome || HOME }) : null
@@ -5593,10 +5593,17 @@ export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dsh
     // Keep the reset implementation available to the isolated test harness only.
     if (!planning && !study && !DEV) continue
     const canUse = (agent) => planning ? enabledFor(agent) : study && runtimeConfig.studyMode && studyPresetAgent(agent)
-    const definition = planning || study ? { ...entry.definition, async execute(args, exec) {
-      if (!canUse(exec?.agent)) throw new Error(planning ? '请先在此会话开启规划工具。' : '学习工具仅在启用的学习模式会话中可用。')
+    const runTool = (args, exec) => {
       return /^(?:read_|get_|list_)|^(?:study_(?:task_list|overview|progress|habits|shelf_list|profile_read|read_file|pdf_text|run_program))$/.test(name)
         ? execute(args, exec) : withWrite(() => execute(args, exec))
+    }
+    if (host === 'chatgpt' && registerDesktopTool) {
+      if (planning || (study && runtimeConfig.studyMode)) registerDesktopTool({ ...entry.definition, execute: runTool })
+      continue
+    }
+    const definition = planning || study ? { ...entry.definition, async execute(args, exec) {
+      if (!canUse(exec?.agent)) throw new Error(planning ? '请先在此会话开启规划工具。' : '学习工具仅在启用的学习模式会话中可用。')
+      return runTool(args, exec)
     } } : entry.definition
     ctx.effect(() => ctx.tools.register(definition, { when: ({ agent }) => canUse(agent) }))
   }

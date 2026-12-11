@@ -5,6 +5,8 @@ description: Use the local Life Planner plugin to study an existing course or ge
 
 # Life Planner study
 
+If a chat has not been registered and the learner wants to use Life Planner, call `life_planner_register_conversation` with no arguments. Give the learner the short code and direct them to 「规划 → 对话权限」 to enable the relevant permission. Do not attempt to grant permissions through chat. Model permissions are independent of on-device data sharing.
+
 For a study request, use `study_task_list` to locate the course by its existing ID. If the choice is ambiguous, ask the learner which course to use. Use `study_progress` when recent history matters. Keep the original course and question identifiers.
 
 Use `study_next_questions` to get a set of questions. Present the complete questions before showing any answers. Base the balance of new and review items on the course's remaining targets and the learner's request. Record an answer only after the learner gives it. Call `study_answer` with its original `answerId` so retries remain safe. Use the course's grading policy for partial answers. For mistakes, explain the reason, include a retrieval cue, and preserve the source when it is known.

@@ -5,15 +5,11 @@ import { Readable } from 'node:stream'
 export function openPlannerHost(activate, options = {}) {
   const disposers = []
   const tools = new Map()
-  const agent = { session: { id: 'life-planner-chatgpt-local' } }
   let handler
   const effect = (install) => { disposers.push(install()) }
   const ctx = {
     effect,
-    tools: { register(definition) { tools.set(definition.name, definition) } },
-    get(name) {
-      return name === 'agentPresets' ? { presetForSession: (session) => session === agent.session ? 'study-teach' : null } : undefined
-    },
+    tools: { register() {} },
     inject(_services, install) {
       install({ effect, webServer: { register(route) { handler = route.handler } } })
     },
@@ -21,7 +17,9 @@ export function openPlannerHost(activate, options = {}) {
   const close = () => {
     for (const dispose of disposers.splice(0).reverse()) if (typeof dispose === 'function') dispose()
   }
-  try { activate(ctx, {}, { host: 'chatgpt', ...options }) } catch (error) { close(); throw error }
+  try {
+    activate(ctx, {}, { host: 'chatgpt', ...options, registerDesktopTool: (definition) => tools.set(definition.name, definition) })
+  } catch (error) { close(); throw error }
 
   async function request(method, body) {
     const path = new URL(method, 'http://planner.internal/life-planner/api/')
@@ -48,6 +46,6 @@ export function openPlannerHost(activate, options = {}) {
   }
   return {
     request, close, tools,
-    callStudy(name, args) { return tools.get(name).execute(args, { agent }) },
+    callTool(name, args) { return tools.get(name).execute(args, {}) },
   }
 }
