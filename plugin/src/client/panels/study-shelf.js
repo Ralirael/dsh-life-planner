@@ -138,9 +138,9 @@ function ShelfTab(props) {
                   'button',
                   {
                     className: 'lp-btn-ghost',
-                    onClick: (event) => {
+                    onClick: async (event) => {
                       event.stopPropagation();
-                      if (typeof window !== 'undefined' && !window.confirm(t('shelfDeleteAsk'))) return;
+                      if (!await confirmPlanner(t('shelfDeleteAsk'), t)) return;
                       api('shelf.delete', { id: item.id })
                         .then(props.onReload)
                         .catch((err) => props.onError(err.message));

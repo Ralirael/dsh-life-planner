@@ -10,7 +10,7 @@
 import { DatabaseSync, backup } from 'node:sqlite'
 import z from '@deepseek-ai/schemastery'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, cpSync, writeFileSync, chmodSync, statSync, rmSync, realpathSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, cpSync, writeFileSync, chmodSync, statSync, rmSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative as relativePath, resolve, sep, toNamespacedPath } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,8 +30,9 @@ import { macNotificationScript, sendWindowsToast } from './src/host/system-notif
 import { createReminderQueue, isPeriodicReminder, latestPeriodicReminder } from './src/host/reminder-queue.js'
 import { APPEARANCE_KEYS, BACKUP_REQUEST_LIMIT, PlannerBackupError, exportBackup, prepareBackup, validateImportedTaskGraph } from './src/host/planner-backup.js'
 import { createNativeStudyAnswers } from './src/host/native-study-answers.js'
-import { createStudyActivity } from './src/host/study-activity.js'
+import { CHATGPT_STUDY_SESSION, createStudyActivity } from './src/host/study-activity.js'
 import { isPlanningTool } from './src/host/planning-tool-names.mjs'
+import { localPlannerWriter, registerLocalInstallation } from './src/host/local-installations.mjs'
 
 export const inject = ['tools']
 
@@ -51,17 +52,23 @@ export const Config = z.object({
 })
 
 let runtimeConfig = { studyMode: true, studyPanel: true, studyDailyMinutes: 60 }
+let runtimeHost = 'dsh'
 
 const HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
-const DATA_DIR = join(HOME, 'life-planner')
-const STUDY_WORKSPACES_DIR = join(HOME, 'life-planner-workspaces')
-const DB_FILE = join(DATA_DIR, 'data.db')
-const LEGACY_JSON = join(DATA_DIR, 'data.json')
-const LEGACY_PLAN = join(DATA_DIR, 'plan.md')
-const BACKUP_DIR = join(DATA_DIR, 'backups')
+let DATA_DIR, STUDY_WORKSPACES_DIR, DB_FILE, LEGACY_JSON, LEGACY_PLAN, BACKUP_DIR, BACKGROUND_DIR, BACKGROUND_IMAGES
+function usePlannerPaths(dataDir, workspacesDir) {
+  DATA_DIR = dataDir
+  STUDY_WORKSPACES_DIR = workspacesDir
+  DB_FILE = join(dataDir, 'data.db')
+  LEGACY_JSON = join(dataDir, 'data.json')
+  LEGACY_PLAN = join(dataDir, 'plan.md')
+  BACKUP_DIR = join(dataDir, 'backups')
+  BACKGROUND_DIR = join(dataDir, 'backgrounds')
+  BACKGROUND_IMAGES = join(BACKGROUND_DIR, 'images')
+}
+usePlannerPaths(join(HOME, 'life-planner'), join(HOME, 'life-planner-workspaces'))
 const MAX_BACKUPS = 20
 const API_PREFIX = '/life-planner/api'
-const BACKGROUND_DIR = join(DATA_DIR, 'backgrounds')
 const TRASH_RESTORE_MS = 5 * 60000
 
 /** Any kind other than the two container kinds behaves like a task. */
@@ -447,6 +454,8 @@ const DEFAULT_SETTINGS = {
   studyDailyMinutes: 60,
   maxRemindersPerWindow: 6,
   systemNotify: true,
+  panelNotify: true,
+  notificationHost: 'auto',
   dailyAdvice: true,
   adviceRegion: '',
   calendarAutoRefresh: true,
@@ -528,7 +537,7 @@ const BACKGROUND_MIME = {
 
 /** Backgrounds live beside the database so a skin export stays small. */
 const BACKGROUND_AREAS = ['planning', 'study']
-const BACKGROUND_IMAGES = join(BACKGROUND_DIR, 'images')
+const BACKGROUND_CHUNK_SIZE = 36 * 1024
 const legacyBackgroundCache = new Map()
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 /** Bundled default background, used when the appearance asks for it. */
@@ -690,8 +699,9 @@ function spawnDetached(command, args, options = {}) {
   }
 }
 
-async function hostNotify(title, body) {
-  if (process.platform === 'win32') return sendWindowsToast(title, body)
+async function hostNotify(title, body, reminderId) {
+  const tag = reminderId ? 'lp' + createHash('sha256').update(reminderId).digest('hex').slice(0, 12) : undefined
+  if (process.platform === 'win32') return sendWindowsToast(title, body, spawn, runtimeHost, tag)
   if (systemNotifier) {
     try {
       const toast = new systemNotifier({ title, body, silent: false })
@@ -878,6 +888,7 @@ function migrateLegacy(db) {
 function createStore({ backupOnOpen = true } = {}) {
   mkdirSync(DATA_DIR, { recursive: true })
   const db = new DatabaseSync(DB_FILE)
+  db.exec('PRAGMA busy_timeout = 5000')
   // Keep a rollback snapshot before the first launch with the new schema.
   const previous = db.prepare('PRAGMA table_info(items)').all()
   if (previous.length && !previous.some((column) => column.name === 'board_order')) {
@@ -1033,6 +1044,7 @@ function createStore({ backupOnOpen = true } = {}) {
   if (!notificationColumns.includes('priority')) db.exec('ALTER TABLE notifications ADD COLUMN priority TEXT')
   if (!notificationColumns.includes('host_notified')) db.exec('ALTER TABLE notifications ADD COLUMN host_notified INTEGER NOT NULL DEFAULT 0')
   if (!notificationColumns.includes('host_attempts')) db.exec('ALTER TABLE notifications ADD COLUMN host_attempts INTEGER NOT NULL DEFAULT 0')
+  if (!notificationColumns.includes('claim_until')) db.exec('ALTER TABLE notifications ADD COLUMN claim_until INTEGER NOT NULL DEFAULT 0')
   const adviceColumns = db.prepare('PRAGMA table_info(daily_tips)').all().map((column) => column.name)
   if (!adviceColumns.includes('source')) db.exec("ALTER TABLE daily_tips ADD COLUMN source TEXT NOT NULL DEFAULT 'legacy'")
   if (!adviceColumns.includes('model_attempted')) db.exec('ALTER TABLE daily_tips ADD COLUMN model_attempted INTEGER NOT NULL DEFAULT 0')
@@ -1196,7 +1208,10 @@ function createStore({ backupOnOpen = true } = {}) {
   function requireConversationStudyTask(id) {
     const row = requireStudyTaskRow(id)
     if (studyGroups.member.get(id)) throw new Error('该任务由学习分组管理，请从分组工作区继续学习')
-    if (externalStudy.forTask(id)?.shared) throw new Error('该任务由 DSH 与外部 Agent 共用，请使用 study_group_course 获取占用后继续学习')
+    if (externalStudy.forTask(id)?.shared) {
+      const tool = runtimeHost === 'chatgpt' ? 'life_planner_course_round' : 'study_group_course'
+      throw new Error(`该任务与外部 Agent 共用，请使用 ${tool} 获取占用后继续学习`)
+    }
     if (externalStudy.isManaged(id)) throw new Error('该任务由外部工作区管理，请在对应文件夹中继续学习')
     return row
   }
@@ -1292,13 +1307,13 @@ function createStore({ backupOnOpen = true } = {}) {
 
   const studyTrackers = new Map()
   let writeDepth = 0
-  const write = (operation) => {
+  const write = (operation, immediate = false) => {
     // Reentrant transactions: an inner call joins the outer one with a savepoint
     // instead of failing with "cannot start a transaction within a transaction".
     const nested = writeDepth > 0
     const savepoint = `sp_${writeDepth}`
     if (nested) db.exec(`SAVEPOINT ${savepoint}`)
-    else db.exec('BEGIN')
+    else db.exec(immediate ? 'BEGIN IMMEDIATE' : 'BEGIN')
     writeDepth += 1
     try {
       const result = operation()
@@ -1354,7 +1369,8 @@ function createStore({ backupOnOpen = true } = {}) {
         if (typeof value === 'string') entries.push([key, value.trim().slice(0, 80)])
         continue
       }
-      if (['calendarAutoRefresh', 'adviceRegionLocked', 'dailyAdvice', 'systemNotify'].includes(key) && typeof value !== 'boolean') continue
+      if (['calendarAutoRefresh', 'adviceRegionLocked', 'dailyAdvice', 'systemNotify', 'panelNotify'].includes(key) && typeof value !== 'boolean') continue
+      if (key === 'notificationHost' && !['auto', 'dsh', 'chatgpt'].includes(value)) continue
       if (['weekdayWindows', 'weekendWindows'].includes(key) && !parseWindows(value)) {
         throw new Error('无效的提醒时段 / Invalid reminder window')
       }
@@ -1371,23 +1387,18 @@ function createStore({ backupOnOpen = true } = {}) {
       for (const [key, value] of entries) {
         db.prepare('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)').run(key, JSON.stringify(value))
       }
+      if (patch.systemNotify === false || patch.panelNotify === false) reminders.mutePending(patch, nowIso())
     })
     return readSettings()
   }
 
-  // Delivery state lives in memory: the timer is the only writer, and a restart
-  // simply means one fresh window budget and no send-gap carry-over.
-  let lastSendAt = 0
-  let windowKey = ''
-  let windowSent = 0
-  let windowTotal = 0
-
   const reminders = createReminderQueue(db, { readSettings, send: DEV ? null : hostNotify, newId })
 
-  function pushNotification(item, now, kind) {
+  function pushNotification(item, now, kind, budget) {
     write(() => {
       reminders.enqueue(item, now, kind)
       db.prepare('UPDATE items SET last_notified_at=?, defer_started_at=NULL WHERE id=?').run(now.toISOString(), item.id)
+      store.saveUiState('reminder-budget', budget)
     })
   }
 
@@ -1470,6 +1481,7 @@ function createStore({ backupOnOpen = true } = {}) {
       )
     })
 
+    if (settings.systemNotify === false && settings.panelNotify === false) return
     const minutes = now.getHours() * 60 + now.getMinutes()
     const today = dayKeyOf(now)
     const yesterday = shiftDay(today, -1)
@@ -1478,14 +1490,14 @@ function createStore({ backupOnOpen = true } = {}) {
     const range = overnight || windows(now.getDay()).find(({ start, end }) => minutes >= start && (end < start || minutes < end))
     if (!range) return
     const key = `${overnight ? yesterday : today}-${range.start}-${range.end}`
-    if (key !== windowKey) {
-      windowKey = key
-      windowSent = 0
-      windowTotal = 0
-    }
-
+    // The scheduler may move between apps mid-window. Carry the last send
+    // and both quotas with the queue, even if the task has since been closed.
+    const budget = store.readUiState('reminder-budget')
+    const windowSent = budget?.key === key ? budget.nonUrgent : 0
+    const windowTotal = budget?.key === key ? budget.total : 0
+    const elapsed = now.getTime() - budget?.at
     const gap = Number(settings.notifyGapMinutes) * 60000
-    if (lastSendAt && now.getTime() - lastSendAt < gap) return
+    if (elapsed >= 0 && elapsed < gap) return
 
     const candidates = []
     const longTermMs = Number(settings.longTermReminderHours) * 3600000
@@ -1557,10 +1569,9 @@ function createStore({ backupOnOpen = true } = {}) {
     }
 
     if (!chosen) return
-    if (!chosen.urgent) windowSent += 1
-    windowTotal += 1
-    pushNotification(chosen.item, now, chosen.item.dueAt ? 'short' : 'long')
-    lastSendAt = now.getTime()
+    pushNotification(chosen.item, now, chosen.item.dueAt ? 'short' : 'long', {
+      key, at: now.getTime(), total: windowTotal + 1, nonUrgent: windowSent + Number(!chosen.urgent),
+    })
   }
 
   let storeClosed = false
@@ -2484,7 +2495,7 @@ function createStore({ backupOnOpen = true } = {}) {
 
     updateSharedStudyRegistration(task, input) {
       if (input.template && normalizeTemplate(input.template) !== task.template) {
-        throw new Error('Change the knowledge template in DSH.')
+        throw new Error('Change the knowledge template in Life Planner.')
       }
       let { dailyNew, dailyReview } = input
       if (dailyNew === undefined && dailyReview === undefined && Number.isFinite(Number(input.dailyTarget))) {
@@ -2958,17 +2969,22 @@ function createStore({ backupOnOpen = true } = {}) {
     studyTimeWeek(fromDay) {
       const anchor = studyDayKey(new Date())
       const start = this.weekStartOf(fromDay || anchor)
+      const overlap = new Map()
+      for (const row of studyActivity.adjustments(start, shiftDay(start, 6))) {
+        overlap.set(row.day, (overlap.get(row.day) || 0) + row.seconds)
+      }
       const days = []
       for (let index = 0; index < 7; index += 1) {
         const day = shiftDay(start, index)
         const target = db.prepare('SELECT * FROM study_time_targets WHERE day=?').get(day)
         const habit = db.prepare('SELECT COALESCE(SUM(seconds),0) AS seconds FROM study_activity WHERE day=?').get(day)
+        const actualSeconds = Math.max(0, Math.round((habit.seconds - (overlap.get(day) || 0)) * 1000) / 1000)
         days.push({
           day,
           planned: target ? Number(target.minutes) : null,
           note: target ? target.note : '',
-          actual: Math.round(habit.seconds / 60),
-          actualSeconds: habit.seconds,
+          actual: Math.round(actualSeconds / 60),
+          actualSeconds,
         })
       }
       return { weekStart: start, days }
@@ -3018,7 +3034,7 @@ function createStore({ backupOnOpen = true } = {}) {
       if (!root || !existsSync(root)) throw new Error(`workspace not found: ${root}`)
       const scriptDir = this.taskPath(task, join('learning', '.run'))
       mkdirSync(scriptDir, { recursive: true })
-      const scriptPath = join(scriptDir, `program-${Date.now()}.mjs`)
+      const scriptPath = join(scriptDir, `program-${randomUUID()}.mjs`)
       writeFileSync(scriptPath, String(code), 'utf8')
       // Knowledge files are sealed outside this window, so only a program can
       // change them; generic write tools and shells hit a read-only file.
@@ -3364,7 +3380,7 @@ function createStore({ backupOnOpen = true } = {}) {
           VALUES (?,?,?,?,?) ON CONFLICT(session_id,day,hour) DO UPDATE SET
           seconds=seconds+excluded.seconds, segments=segments+excluded.segments`)
         if (addInterval) {
-          studyActivity.addSpan(sessionId, previous.at, at, false)
+          studyActivity.record(sessionId, [{ from: previous.at, to: at }], now, false)
         } else if (active) {
           entry.run(sessionId, studyDayKey(now), now.getHours(), 0, 1)
         }
@@ -3374,6 +3390,9 @@ function createStore({ backupOnOpen = true } = {}) {
       return { recorded: true }
     },
     recordStudyActivity(sessionId, spans, now) { return studyActivity.record(sessionId, spans, now) },
+    recordChatGptStudyActivity(spans, options) {
+      return studyActivity.recordExternal(CHATGPT_STUDY_SESSION, spans, new Date(), options)
+    },
     recordExternalStudyActivity(taskId, spans, now) { return studyActivity.recordExternal('external-study:' + taskId, spans, now) },
 
     /** Session time and completion events are summarized without conversation content. */
@@ -3396,10 +3415,18 @@ function createStore({ backupOnOpen = true } = {}) {
         if (row.session_id.startsWith('external-study:')) externalSeconds += row.seconds
         hours[row.hour] += row.seconds
       }
-      const rows = Array.from(byDay.values(), (row) => ({ ...row, minutes: Math.round(row.seconds / 60) }))
+      for (const row of studyActivity.adjustments(first, last)) {
+        const day = byDay.get(row.day)
+        if (!day) continue
+        day.seconds = Math.max(0, day.seconds - row.seconds)
+        hours[row.hour] = Math.max(0, hours[row.hour] - row.seconds)
+        externalSeconds = Math.max(0, externalSeconds - row.external_seconds)
+      }
+      const rows = Array.from(byDay.values(), (row) => ({ ...row, seconds: Math.round(row.seconds * 1000) / 1000, minutes: Math.round(row.seconds / 60) }))
       const titles = new Map(db.prepare(`SELECT session_id,title FROM study_tasks WHERE session_id IS NOT NULL
         UNION ALL SELECT session_id,title FROM study_groups WHERE session_id IS NOT NULL`).all()
         .map((row) => [row.session_id, row.title]))
+      titles.set(CHATGPT_STUDY_SESSION, 'ChatGPT')
       if (externalSeconds) {
         for (const task of db.prepare('SELECT id,title FROM study_tasks').all()) {
           titles.set('external-study:' + task.id, '外部 · ' + task.title)
@@ -3502,6 +3529,7 @@ function createStore({ backupOnOpen = true } = {}) {
       }
       let removedItems = 0
       const clear = () => write(() => {
+        db.prepare("DELETE FROM ui_state WHERE key='reminder-budget'").run()
         for (const table of tables) {
           const result = db.prepare(`DELETE FROM ${table}`).run()
           if (table === 'items') removedItems = result.changes
@@ -3684,13 +3712,14 @@ function createStore({ backupOnOpen = true } = {}) {
           VALUES (?,?,?,'local',1)
           ON CONFLICT(day) DO UPDATE SET model_attempted=1`).run(day, fallback.text, nowIso())
         return true
-      })
+      }, true)
     },
 
-    saveDailyAdvice(day, text, region) {
+    saveDailyAdvice(day, text, region, source = 'deepseek', requestedAt = null) {
       if (storeClosed) return
-      if (text) db.prepare("UPDATE daily_tips SET text=?,source='deepseek',region=?,created_at=? WHERE day=?")
-        .run(text, region, nowIso(), day)
+      if (text) return db.prepare(`UPDATE daily_tips SET text=?,source=?,region=?,created_at=?,model_attempted=1
+        WHERE day=? AND (? IS NULL OR source!='chatgpt' OR created_at<=?)`)
+        .run(text, source, region, nowIso(), day, requestedAt, requestedAt).changes > 0
       else db.prepare('UPDATE daily_tips SET region=? WHERE day=?').run(region, day)
     },
 
@@ -3748,6 +3777,9 @@ function createStore({ backupOnOpen = true } = {}) {
       } catch {
         return null
       }
+    },
+    calendarTransaction(operation) {
+      return write(operation, true)
     },
     readAppearance() {
       return Object.fromEntries(APPEARANCE_KEYS.map((key) => [key, this.readUiState(key)]))
@@ -4032,9 +4064,11 @@ function createStore({ backupOnOpen = true } = {}) {
     pendingNotifications() {
       return reminders.pending()
     },
-    ackNotifications(ids) {
-      write(() => reminders.acknowledge(ids, nowIso()))
+    ackNotifications(ids, at = nowIso()) {
+      return write(() => reminders.acknowledge(ids, at))
     },
+    claimSystemNotification: reminders.claimSystem,
+    finishSystemNotification: reminders.finishSystem,
     ackSystemNotification: reminders.acknowledgeSystem,
     savePlan(bodyMarkdown) {      const updatedAt = nowIso()
       write(() =>
@@ -4233,15 +4267,21 @@ export function restrictStudyGroupCourses(title, paths) {
   } finally { store.close() }
 }
 
-/** One backup per process start, pruned to the newest MAX_BACKUPS files. */
+/** Closely spaced desktop servers share one startup backup. Keep manual and migration snapshots. */
 async function writeBackup(db) {
   try {
     mkdirSync(BACKUP_DIR, { recursive: true })
+    const automatic = () => readdirSync(BACKUP_DIR)
+      .filter((name) => /^data-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.db$/.test(name))
+      .sort()
+    const previous = automatic().at(-1)
+    if (previous) {
+      const last = statSync(join(BACKUP_DIR, previous))
+      if (last.size && Date.now() - last.mtimeMs < 300000 && last.mtimeMs <= Date.now()) return
+    }
     const stamp = nowIso().replace(/[:.]/g, '-')
     await backup(db, join(BACKUP_DIR, `data-${stamp}.db`))
-    const files = readdirSync(BACKUP_DIR)
-      .filter((name) => name.endsWith('.db'))
-      .sort()
+    const files = automatic()
     for (const name of files.slice(0, Math.max(0, files.length - MAX_BACKUPS))) {
       unlinkSync(join(BACKUP_DIR, name))
     }
@@ -5052,7 +5092,7 @@ function buildTools(store) {
         description: 'Read learner profile summaries and revisions for the categories the user has authorized.',
         parameters: objectSchema({}, []),
         output: { schema: { type: 'object' }, render: renderJson },
-        async execute() { return store.studyProfile.readFor('dsh') },
+        async execute() { return store.studyProfile.readFor(runtimeHost) },
       },
     },
     {
@@ -5067,7 +5107,7 @@ function buildTools(store) {
           expectedRevision: { type: 'integer', minimum: 0 },
         }, ['kind', 'topic', 'summary', 'observedOn', 'basis', 'evidence', 'expectedRevision']),
         output: { schema: { type: 'object' }, render: renderJson },
-        async execute(args) { return store.studyProfile.edit(args, { kind: 'dsh' }) },
+        async execute(args) { return store.studyProfile.edit(args, { kind: runtimeHost }) },
       },
     },
     {
@@ -5107,7 +5147,11 @@ function buildTools(store) {
         ),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args) {
-          return store.extractPdfText(args.taskId, args.relative, args.maxChars, args.outFile, args)
+          const task = runtimeHost === 'chatgpt' ? store.listStudyTasks().find(({ id }) => id === args.taskId) : null
+          if (runtimeHost === 'chatgpt' && !task) throw new Error('study task not found')
+          const relative = task ? safeStudyPath(task.workspacePath, args.relative) : args.relative
+          const outFile = task && args.outFile ? safeStudyPath(task.workspacePath, args.outFile, { create: true, textOutput: true }) : args.outFile
+          return store.extractPdfText(args.taskId, relative, args.maxChars, outFile, args)
         },
       },
     },
@@ -5147,7 +5191,9 @@ function buildTools(store) {
         ),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args) {
-          return store.readStudyFile(args.taskId, args.relative, args.limit)
+          const task = runtimeHost === 'chatgpt' ? store.listStudyTasks().find(({ id }) => id === args.taskId) : null
+          if (runtimeHost === 'chatgpt' && !task) throw new Error('study task not found')
+          return store.readStudyFile(args.taskId, task ? safeStudyPath(task.workspacePath, args.relative) : args.relative, args.limit)
         },
       },
     },
@@ -5165,7 +5211,7 @@ function buildTools(store) {
         ),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args) {
-          return store.importShelfToTask(args.shelfId, args.taskId)
+          return store.importShelfToTask(args.shelfId, args.taskId, { external: runtimeHost === 'chatgpt' })
         },
       },
     },
@@ -5313,6 +5359,23 @@ function readBody(req, limit = MAX_BODY_BYTES) {
 }
 
 export function apply(ctx, config = {}) {
+  return activatePlanner(ctx, config)
+}
+
+export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dshHome, background, registerDesktopTool } = {}) {
+  runtimeHost = host
+  const installation = !DEV || host === 'chatgpt' || localRoot
+    ? registerLocalInstallation({ host, root: localRoot, dshHome: dshHome || HOME }) : null
+  if (installation) usePlannerPaths(installation.dataDir, installation.workspacesDir)
+  const writer = installation ? localPlannerWriter(installation.dataDir) : null
+  const withWrite = (action) => writer ? writer.run(action) : action()
+  let canRunBackground = false
+  const refreshLease = () => {
+    try {
+      canRunBackground = (background?.() ?? true) && (!installation || installation.claimBackground(Date.now(), store.readSettings().notificationHost))
+    }
+    catch { canRunBackground = false }
+  }
   runtimeConfig = {
     studyMode: config.studyMode !== false,
     studyPanel: config.studyPanel !== false,
@@ -5320,7 +5383,12 @@ export function apply(ctx, config = {}) {
   }
   // The plugin-level default seeds the settings table's default value.
   DEFAULT_SETTINGS.studyDailyMinutes = runtimeConfig.studyDailyMinutes
-  const store = createStore()
+  const store = writer ? writer.initialize(() => createStore()) : createStore()
+  refreshLease()
+  if (installation) ctx.effect(() => {
+    const refresh = setInterval(refreshLease, 5000)
+    return () => { clearInterval(refresh); installation.close() }
+  })
   const toolDefinitions = buildTools(store)
   const studyRequests = createExternalStudyRequests({
     folders: store.externalWorkspaces, hasGrants: store.studyPermissions.hasToolGrants,
@@ -5331,8 +5399,14 @@ export function apply(ctx, config = {}) {
   })
   ctx.effect(() => () => store.close())
   if (runtimeConfig.studyPanel) ctx.effect(() => {
-    const timer = setInterval(() => studyRequests.sync().catch((error) =>
-      console.warn('[life-planner] external study sync unavailable', error.code || error.name)), 2000)
+    let syncInProgress = false
+    const timer = setInterval(() => {
+      if (!canRunBackground || syncInProgress) return
+      syncInProgress = true
+      withWrite(() => studyRequests.sync())
+        .catch((error) => console.warn('[life-planner] external study sync unavailable', error.code || error.name))
+        .finally(() => { syncInProgress = false })
+    }, 2000)
     return () => clearInterval(timer)
   })
   const adviceController = new AbortController()
@@ -5348,11 +5422,16 @@ export function apply(ctx, config = {}) {
     const data = store.readUiState('calendar-context')
     return data?.preference === settings.adviceRegion ? data : null
   }
+  const calendarKey = (day, settings) => JSON.stringify([day, settings.adviceRegion, settings.adviceRegionLocked, settings.calendarAutoRefresh])
+  const activeCalendarRequest = (day, settings) => {
+    const request = store.readUiState('calendar-request')
+    return request?.key === calendarKey(day, settings) && request.until > Date.now() ? request : null
+  }
   const calendarView = (now = new Date()) => {
     const settings = store.readSettings()
     const cached = readCalendar(settings)
     const day = dayKeyOf(now)
-    const currentJob = calendarJob?.day === day && calendarJob.settings.adviceRegion === settings.adviceRegion ? calendarJob : null
+    const currentJob = activeCalendarRequest(day, settings)
     return {
       day,
       region: cached?.region?.label || settings.adviceRegion,
@@ -5372,7 +5451,7 @@ export function apply(ctx, config = {}) {
     const useLocal = () => {
       if (!force) return
       const previous = store.todayTip(now)
-      if (manual && previous.source === 'deepseek') return 'unchanged'
+      if (['deepseek', 'chatgpt'].includes(previous.source) && (manual || previous.createdAt >= now.toISOString())) return 'unchanged'
       store.todayTip(now, true)
       return 'local'
     }
@@ -5399,8 +5478,9 @@ export function apply(ctx, config = {}) {
       }, signal)
       if (controller.signal.aborted || adviceController.signal.aborted) return 'cancelled'
       if (signal.aborted || !text) throw new Error('DeepSeek advice returned no usable result')
-      store.saveDailyAdvice(day, text, context.region)
-      return 'deepseek'
+      const latest = store.readSettings()
+      if ((!manual && !latest.dailyAdvice) || latest.adviceRegion !== settings.adviceRegion) return 'cancelled'
+      return store.saveDailyAdvice(day, text, context.region, 'deepseek', now.toISOString()) ? 'deepseek' : 'cancelled'
     } catch (error) {
       if (controller?.signal.aborted || adviceController.signal.aborted) return 'cancelled'
       reportAdviceError(error)
@@ -5421,31 +5501,54 @@ export function apply(ctx, config = {}) {
     const full = force || shouldRefreshCalendar(now, day, cached, settings.calendarAutoRefresh)
     if (!full && !shouldRetryWeather(now, day, cached, settings.calendarAutoRefresh)) return Promise.resolve()
     if (calendarJob) {
-      if (calendarJob.day === day && calendarJob.settings.adviceRegion === settings.adviceRegion &&
-        calendarJob.settings.adviceRegionLocked === settings.adviceRegionLocked && (!full || calendarJob.full)) {
+      if (calendarJob.id === activeCalendarRequest(day, settings)?.id && (!full || calendarJob.full)) {
         calendarJob.refreshStudy ||= refreshStudy
         return calendarJob.promise
       }
       calendarJob.controller.abort()
     }
+    // Both open calendars can request the same refresh independently of the
+    // background timer. Claim it briefly, without holding SQLite over the network.
+    const id = randomUUID()
+    const key = calendarKey(day, settings)
+    const claimed = store.calendarTransaction(() => {
+      if (key !== calendarKey(day, store.readSettings())) return false
+      const existing = activeCalendarRequest(day, settings)
+      if (existing && (!full || existing.full) && !refreshStudy) return false
+      const latest = readCalendar(settings)
+      if (!force && !shouldRefreshCalendar(now, day, latest, settings.calendarAutoRefresh) &&
+        !shouldRetryWeather(now, day, latest, settings.calendarAutoRefresh)) return false
+      store.saveUiState('calendar-request', { key, id, full, weatherPending: true, until: Date.now() + 60000 })
+      return true
+    })
+    if (!claimed) return Promise.resolve()
     const controller = new AbortController()
-    const job = { controller, settings, refreshStudy, day, full, weatherPending: true }
+    const job = { id, controller, refreshStudy, full }
     calendarJob = job
     const signal = AbortSignal.any([adviceController.signal, controller.signal])
+    const ifCurrent = (action) => {
+      if (signal.aborted) return false
+      return store.calendarTransaction(() => {
+        const current = activeCalendarRequest(dayKeyOf(new Date()), store.readSettings())
+        if (current?.id !== id) return false
+        action(current)
+        return true
+      })
+    }
     const tomorrow = new Date(now)
     tomorrow.setDate(now.getDate() + 1)
     job.promise = fetchCalendarContext(settings.adviceRegion, [day, dayKeyOf(tomorrow)], signal,
       cached?.region, settings.adviceRegionLocked, {
         includeHolidays: full,
         onWeather(context) {
-          if (signal.aborted) return
-          job.weatherPending = false
-          store.saveUiState('calendar-context',
-            calendarWithWeather(readCalendar(settings), settings.adviceRegion, context, now, day))
+          ifCurrent((current) => {
+            store.saveUiState('calendar-request', { ...current, weatherPending: false })
+            store.saveUiState('calendar-context',
+              calendarWithWeather(readCalendar(settings), settings.adviceRegion, context, now, day))
+          })
         },
       })
-      .then((context) => {
-        if (signal.aborted || !full) return
+      .then((context) => full && ifCurrent(() => {
         const previous = readCalendar(settings)
         const days = mergeCalendarDays(previous, context.region, context.days)
         store.saveUiState('calendar-context', {
@@ -5455,16 +5558,18 @@ export function apply(ctx, config = {}) {
           advice: calendarAdvice(store.snapshot(now).items, days[day]?.weather,
             (value) => dayKeyOf(value) === day, now),
         })
-      })
+      }))
       .catch(reportAdviceError)
       .finally(() => {
         if (calendarJob !== job) return
         calendarJob = undefined
-        if (job.refreshStudy && !signal.aborted) generateAdvice(new Date(), { force: true }).catch(reportAdviceError)
+        const completed = ifCurrent(() => store.saveUiState('calendar-request', null))
+        if (completed && job.refreshStudy) generateAdvice(now, { force: true }).catch(reportAdviceError)
       })
     return job.promise
   }
   const applySettingsEffects = (previous, next) => {
+    if (previous.notificationHost !== next.notificationHost) refreshLease()
     if (previous.dailyAdvice !== false && next.dailyAdvice === false && !manualAdvice) studyJob?.abort()
     if (previous.adviceRegion !== next.adviceRegion) {
       studyJob?.abort()
@@ -5500,12 +5605,21 @@ export function apply(ctx, config = {}) {
   // One shared minute tick drives reminders and the age-based cleanup, so the
   // plugin needs no scheduler service and no session.
   ctx.effect(() => {
-    const tick = () => {
+    const tick = async () => {
       const now = new Date()
+      if (!canRunBackground) {
+        // ChatGPT may own the shared scheduler. DSH is still the host that can
+        // request DeepSeek advice, and the shared day claim protects that call.
+        if (host === 'dsh') generateAdvice(now).catch(reportAdviceError)
+        return
+      }
       try {
-        if (runtimeConfig.studyPanel) store.recoverStudyAnswers(now)
-        store.scan(now)
-        if (runtimeConfig.studyPanel) store.syncExternalStudies(now)
+        await withWrite(() => {
+          if (runtimeConfig.studyPanel) store.recoverStudyAnswers(now)
+          store.scan(now)
+          if (runtimeConfig.studyPanel) store.syncExternalStudies(now)
+          if (runtimeConfig.studyPanel && host === 'chatgpt' && store.readSettings().dailyAdvice) store.todayTip(now)
+        })
         store.deliverHostNotification(now).catch((error) => console.error('[life-planner] reminder delivery failed', error))
       } catch (error) {
         console.error('[life-planner] reminder scan failed', error)
@@ -5553,9 +5667,17 @@ export function apply(ctx, config = {}) {
     // Keep the reset implementation available to the isolated test harness only.
     if (!planning && !study && !DEV) continue
     const canUse = (agent) => planning ? enabledFor(agent) : study && runtimeConfig.studyMode && studyPresetAgent(agent)
+    const runTool = (args, exec) => {
+      return /^(?:read_|get_|list_)|^(?:study_(?:task_list|overview|progress|habits|shelf_list|profile_read|read_file))$/.test(name)
+        ? execute(args, exec) : withWrite(() => execute(args, exec))
+    }
+    if (host === 'chatgpt' && registerDesktopTool) {
+      if (planning || (study && runtimeConfig.studyMode)) registerDesktopTool({ ...entry.definition, execute: runTool })
+      continue
+    }
     const definition = planning || study ? { ...entry.definition, async execute(args, exec) {
       if (!canUse(exec?.agent)) throw new Error(planning ? '请先在此会话开启规划工具。' : '学习工具仅在启用的学习模式会话中可用。')
-      return execute(args, exec)
+      return runTool(args, exec)
     } } : entry.definition
     ctx.effect(() => ctx.tools.register(definition, { when: ({ agent }) => canUse(agent) }))
   }
@@ -5628,11 +5750,12 @@ export function apply(ctx, config = {}) {
           }
           const url = new URL(req.url || '/', 'http://dsh.internal')
           const method = url.pathname.startsWith(`${API_PREFIX}/`) ? url.pathname.slice(API_PREFIX.length + 1) : ''
+          const dispatch = async () => {
           // The plugin-level switch retires the study data surface entirely; the
           // page then shows its empty state instead of an error.
           const gated = ['learning', 'study-tasks', 'study-groups', 'shelf', 'mistakes', 'tip', 'habits', 'study-time', 'external-studies', 'study-profile']
           const gatedPrefixes = ['mistake.', 'shelf.', 'topic.', 'subject.', 'studytask.', 'study-group.', 'study-time.', 'tip.', 'external-study.', 'study-profile.']
-          const gatedMethods = ['plan.generate', 'plan.done', 'plan.move', 'plan.materials', 'habit.beat']
+          const gatedMethods = ['plan.generate', 'plan.done', 'plan.move', 'plan.materials', 'habit.beat', 'habit.chatgpt']
           const isStudyMethod =
             gated.includes(method) ||
             gatedMethods.includes(method) ||
@@ -5657,6 +5780,19 @@ export function apply(ctx, config = {}) {
             return
           }
           try {
+            if (req.method === 'GET' && method === 'local.status') {
+              writeJson(res, 200, { ok: true, data: installation?.status() || { host, peerDetected: false, shared: false, conflict: false } })
+              return
+            }
+            if (req.method === 'GET' && method === 'tip.chatgpt-input' && host === 'chatgpt') {
+              const now = new Date()
+              const day = studyDayKey(now)
+              const profile = store.studyProfile.readFor('advice')
+              const context = store.studyAdviceContext(now, store.readSettings())
+              writeJson(res, 200, { ok: true, data: { day, ...store.dailyAdviceInput(day, now), context,
+                ...(Object.keys(profile).length ? { learnerProfile: profile } : {}) } })
+              return
+            }
             if (req.method === 'GET' && method === 'snapshot') {
               const at = DEV && url.searchParams.get('at')
               writeJson(res, 200, { ok: true, data: store.snapshot(at ? new Date(at) : undefined) })
@@ -5739,6 +5875,23 @@ export function apply(ctx, config = {}) {
                 return
               }
               const ext = file.split('.').pop().toLowerCase()
+              if (host === 'chatgpt' && url.searchParams.has('offset')) {
+                const offset = Number(url.searchParams.get('offset'))
+                const fd = openSync(file, 'r')
+                try {
+                  const size = fstatSync(fd).size
+                  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) {
+                    writeJson(res, 416, { ok: false, error: 'Invalid background offset' })
+                    return
+                  }
+                  const chunk = Buffer.alloc(Math.min(BACKGROUND_CHUNK_SIZE, size - offset))
+                  const length = readSync(fd, chunk, 0, chunk.length, offset)
+                  writeJson(res, 200, { ok: true, data: {
+                    type: BACKGROUND_MIME[ext], size, offset, base64: chunk.subarray(0, length).toString('base64'),
+                  } })
+                } finally { closeSync(fd) }
+                return
+              }
               // A versioned URL never changes, so the shell may keep it for good;
               // an unversioned one must not be cached.
               const versioned = Boolean(asset) || url.searchParams.has('v')
@@ -5790,9 +5943,37 @@ export function apply(ctx, config = {}) {
             }
             const body = await readBody(req, method === 'import' ? BACKUP_REQUEST_LIMIT : MAX_BODY_BYTES)
             switch (method) {
-              case 'study-group.create':
-                writeJson(res, 200, { ok: true, data: store.studyGroups.create(body) })
+              case 'habit.chatgpt': {
+                if (host !== 'chatgpt') throw new Error('unsupported route')
+                const removal = body.action === 'remove'
+                const panel = body.action === 'measure'
+                if (!panel && !removal && body.action !== 'add') throw new Error('invalid study activity action')
+                if (panel && (!Array.isArray(body.spans) || body.spans.some((span) => span?.to - span?.from > 45000))) {
+                  throw new Error('invalid measured study activity')
+                }
+                writeJson(res, 200, { ok: true, data: store.recordChatGptStudyActivity(body.spans, { panel, removal }) })
                 return
+              }
+              case 'tip.chatgpt-save': {
+                if (host !== 'chatgpt') throw new Error('unsupported route')
+                const now = new Date()
+                const day = studyDayKey(now)
+                const text = typeof body.text === 'string' ? body.text.trim() : ''
+                if (day !== body.day || !text || text.length > 6000) throw new Error('建议日期或内容无效，请重新生成。')
+                const previous = store.todayTip(now)
+                store.saveDailyAdvice(day, text, previous.region, 'chatgpt')
+                writeJson(res, 200, { ok: true, data: store.todayTip(now) })
+                return
+              }
+              case 'study-group.create': {
+                const input = { ...body }
+                if (host === 'chatgpt' && !input.root && typeof input.title === 'string' && input.title.trim()) {
+                  mkdirSync(STUDY_WORKSPACES_DIR, { recursive: true, mode: 0o700 })
+                  input.root = join(STUDY_WORKSPACES_DIR, 'group-' + randomUUID())
+                }
+                writeJson(res, 200, { ok: true, data: store.studyGroups.create(input) })
+                return
+              }
               case 'study-group.attach':
                 writeJson(res, 200, { ok: true, data: await store.studyGroups.attach(body.id, body.taskId, { externalManagement: body.externalManagement === true }) })
                 return
@@ -5814,6 +5995,20 @@ export function apply(ctx, config = {}) {
                   writeJson(res, 200, { ok: true, data })
                 }
                 return
+              case 'study-group.chatgpt-course': {
+                if (host !== 'chatgpt') throw new Error('unsupported route')
+                const group = body.groupId ? store.studyGroups.status(body.groupId) : null
+                const sharedTask = !group && store.externalStudy.forTask(body.taskId)?.shared
+                if (!group?.tasks.some((task) => task.id === body.taskId) && !sharedTask) {
+                  throw new ExternalStudyInputError('此课程不在选择的任务分组中，也不是独立共享课程。')
+                }
+                const tools = new Set(['status', 'acquire', 'release', 'add', 'next', 'pick', 'answer', 'end-round', 'finish'])
+                if (!tools.has(body.operation)) throw new ExternalStudyInputError('不支持的学习操作。')
+                const data = store.externalStudy.groupCommand(body.taskId, body.operation, body)
+                if (['answer', 'finish'].includes(body.operation)) store.studyGroups.sync()
+                writeJson(res, 200, { ok: true, data })
+                return
+              }
               case 'external-study.choose': {
                 writeJson(res, 200, { ok: true, data: { path: await chooseStudyFolder() } })
                 return
@@ -6175,13 +6370,27 @@ export function apply(ctx, config = {}) {
                 return
               }
               case 'notifications.ack': {
-                store.ackNotifications(body.ids || [])
-                writeJson(res, 200, { ok: true, data: { acked: (body.ids || []).length } })
+                const ids = Array.isArray(body.ids) ? body.ids.filter((id) => typeof id === 'string').slice(0, 50) : []
+                const claimed = store.ackNotifications(ids, DEV && body.at ? new Date(body.at).toISOString() : undefined)
+                writeJson(res, 200, { ok: true, data: { acked: claimed.length, claimed } })
+                return
+              }
+              case 'notifications.system.claim': {
+                const claim = typeof body.id === 'string' ? store.claimSystemNotification(body.id) : null
+                writeJson(res, 200, { ok: true, data: { claim } })
                 return
               }
               case 'notifications.system': {
-                store.ackSystemNotification(body.id)
-                writeJson(res, 200, { ok: true, data: { saved: true } })
+                let saved = false
+                if (typeof body.id === 'string') {
+                  if (Number.isSafeInteger(body.claim) && body.claim > 0) {
+                    saved = store.finishSystemNotification(body.id, body.claim, body.sent === true)
+                  } else {
+                    store.ackSystemNotification(body.id)
+                    saved = true
+                  }
+                }
+                writeJson(res, 200, { ok: true, data: { saved } })
                 return
               }
               case 'notifications.test': {
@@ -6233,6 +6442,13 @@ export function apply(ctx, config = {}) {
               writeJson(res, 500, { ok: false, error: 'internal error' })
             }
           }
+          }
+          // Keep the interactive folder picker and model request outside the
+          // mutation lock; these wait for a user or an external service.
+          const waitsOutside = ['external-study.choose', 'notifications.test', 'study-profile.refresh-advice', 'calendar.refresh']
+          if (req.method !== 'POST' || waitsOutside.includes(method)) return dispatch()
+          try { await withWrite(dispatch) }
+          catch (error) { writeJson(res, 503, { ok: false, error: error.message }) }
         },
       }),
     )

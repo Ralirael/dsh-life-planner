@@ -150,7 +150,7 @@ function StudyOverview(props) {
       h('details', null,
         h('summary', null,
           h('strong', null, t('studyTipTitle')),
-          tip ? h('span', { className: 'lp-meta' }, t(tip.source === 'deepseek' ? 'tipDeepSeek' : 'tipLocal')) : null,
+          tip ? h('span', { className: 'lp-meta' }, t({ deepseek: 'tipDeepSeek', chatgpt: 'tipChatGPT' }[tip.source] || 'tipLocal')) : null,
           h('span', { className: 'lp-advice-excerpt' }, adviceExcerpt(adviceLines) || t('tipPending'))),
         h('div', { className: 'lp-advice-copy' }, ...adviceBlocks(adviceLines))),
       props.advice && h(StudyAdviceRefresh, { t, advice: props.advice })),

@@ -1791,7 +1791,7 @@ originalBank.close()
 await call('study_answer', { taskId: oldTask.id, itemId: 'retained', verdict: 'correct' })
 const installForm = { path: workspaceRoot, taskId: oldTask.id }
 let externalPreview = (await post('external-study.preview', installForm)).json.data
-assert(externalPreview.needsApproval && externalPreview.transfer && externalPreview.preview.includes('DSH 学习模式') &&
+assert(externalPreview.needsApproval && externalPreview.transfer && externalPreview.preview.includes('Life Planner 学习模式') &&
   externalPreview.preview.includes('AGENTS.override.md'), 'taking over an old task previews the existing rules and the learning file transfer')
 const noApproval = await post('external-study.attach', { ...installForm, revision: externalPreview.revision })
 assert(noApproval.status === 400 && await readExternalFile(join(workspaceRoot, 'AGENTS.md'), 'utf8') === originalRules, 'unconfirmed import leaves both the directory and the project instructions as they were')
@@ -2022,6 +2022,36 @@ await post('item.complete', { id: retryTask.id, done: false })
 await queue.deliver(attemptAt)
 assert(deliveries === 4 && !queue.pending(attemptAt).some((note) => note.itemId === retryTask.id),
   'completing and reopening a task cannot revive its old reminder')
+const otherQueueDb = new DatabaseSync(dbPath)
+let releaseDelivery
+let startedDeliveries = 0
+const peerQueue = createReminderQueue(otherQueueDb, { readSettings: () => ({}), newId: () => 'peer-note',
+  send: (_title, _body, id) => {
+    startedDeliveries++
+    assert(id === 'peer-note', 'the native sender receives a stable reminder ID')
+    return new Promise((resolve) => { releaseDelivery = resolve })
+  } })
+peerQueue.enqueue(retryTask, attemptAt, 'long')
+const inFlight = peerQueue.deliver(attemptAt)
+await queue.deliver(attemptAt)
+assert(startedDeliveries === 1 && deliveries === 4, 'two SQLite connections cannot submit the same OS notification during handover')
+const claimAt = attemptAt.toISOString()
+assert(queue.acknowledge(['peer-note', 'peer-note'], claimAt).length === 1 &&
+  peerQueue.acknowledge(['peer-note'], claimAt).length === 0, 'only one open panel can display a reminder')
+releaseDelivery({ sent: false })
+await inFlight
+accepted = false
+await queue.deliver(attemptAt)
+await queue.deliver(attemptAt)
+const firstFallback = queue.claimSystem('peer-note', attemptAt)
+assert(firstFallback && !peerQueue.claimSystem('peer-note', attemptAt),
+  'only one browser fallback can claim a failed system delivery')
+const recoveredFallback = peerQueue.claimSystem('peer-note', new Date(attemptAt.getTime() + 61000))
+assert(recoveredFallback && !queue.finishSystem('peer-note', firstFallback, true) &&
+  peerQueue.finishSystem('peer-note', recoveredFallback, true) && queue.pending(attemptAt).length === 0,
+  'an expired claim can be recovered once and its previous owner cannot overwrite the result')
+peerQueue.close()
+otherQueueDb.close()
 queue.close()
 queueDb.close()
 
@@ -2745,7 +2775,10 @@ assert(periodicQueue().length === 0, 'a recurring reminder waits for its configu
 await scanPeriodic(4, 10)
 const firstPeriodic = periodicQueue()
 assert(firstPeriodic.length === 1, 'a recurring reminder enqueues for the original task')
-await restoreRequest('POST', 'notifications.ack', { ids: [firstPeriodic[0].id] })
+const periodicAck = await restoreRequest('POST', 'notifications.ack', {
+  ids: [firstPeriodic[0].id], at: new Date(2030, 10, 4, 10, 1).toISOString(),
+})
+assert(periodicAck.json.data.acked === 1, 'a periodic notification is acknowledged on its simulated delivery day')
 await scanPeriodic(4, 12)
 assert(periodicQueue().length === 1, 'the same recurrence slot does not notify twice')
 await scanPeriodic(8, 10)

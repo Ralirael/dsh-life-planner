@@ -578,9 +578,9 @@ function StudyPlanTab(props) {
         h('button', {
           className: 'lp-btn-ghost lp-dialog-side-action',
           type: 'button',
-          onClick: () => {
+          onClick: async () => {
             const id = editingTask.id;
-            if (!window.confirm(t('studyTaskDeleteConfirm'))) return;
+            if (!await confirmPlanner(t('studyTaskDeleteConfirm'), t)) return;
             api('studytask.delete', { id })
               .then(() => {
                 setEditingTask(null);

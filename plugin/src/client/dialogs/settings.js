@@ -24,6 +24,40 @@ const SETTINGS_NUMBERS = {
   longTermReminderHours: [0, 720], archiveAfterDays: [1, 3650], deleteAfterDays: [7, 3650],
 };
 
+function LocalPlannerSettings({ t }) {
+  const [status, setStatus] = React.useState(null);
+  const [background, setBackground] = React.useState(null);
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState('');
+  useVisibleRefresh((current) => {
+    api('local.status').then((data) => {
+      if (!current()) return;
+      setStatus(data);
+      if (data.host === 'chatgpt') api('local.background').then((value) => { if (current()) setBackground(value); }).catch(() => {});
+    }).catch(() => {});
+  }, 4000, true, true);
+  const change = (patch) => {
+    setPending(true);
+    setError('');
+    api('local.background', patch).then(setBackground).catch((failure) => setError(failure.message)).finally(() => setPending(false));
+  };
+  if (!status) return null;
+  return h('section', { className: 'lp-settings-group' },
+    h('h3', { className: 'lp-form-section' }, t('localPlannerSync')),
+    h('p', { className: 'lp-meta', role: 'status' }, t(status.conflict ? 'localPlannerConflict' : status.shared ? 'localPlannerShared' : 'localPlannerSolo')),
+    background && h('div', { className: 'lp-setting-grid' },
+      h('label', { className: 'lp-field' },
+        h('span', null, t('localPlannerBackground')),
+        h('input', { type: 'checkbox', checked: background.enabled, disabled: pending,
+          onChange: (event) => change({ enabled: event.target.checked }) })),
+      background.canStartOnLogin && h('label', { className: 'lp-field' },
+        h('span', null, t('localPlannerLogin')),
+        h('input', { type: 'checkbox', checked: background.startOnLogin, disabled: pending || !background.enabled,
+          onChange: (event) => change({ startOnLogin: event.target.checked }) }))),
+    background?.enabled && h('span', { className: 'lp-meta' }, t(background.running ? 'localPlannerWorkerRunning' : 'localPlannerWorkerWaiting')),
+    error && h('div', { className: 'lp-err', role: 'alert' }, error));
+}
+
 function SettingsModal(props) {
   const t = props.t;
   const [form, setForm] = React.useState(props.settings || {});
@@ -219,6 +253,8 @@ function SettingsModal(props) {
       longTermReminderHours: Number(form.longTermReminderHours ?? 12),
       maxRemindersPerWindow: Number(form.maxRemindersPerWindow ?? 6),
       systemNotify: form.systemNotify !== false,
+      panelNotify: form.panelNotify !== false,
+      notificationHost: form.notificationHost || 'auto',
       taskTypes: types,
       tags,
       colorOverrides,
@@ -294,6 +330,7 @@ function SettingsModal(props) {
         return;
       }
       if (!result.sent) {
+        if (!browserNotificationsAllowed) { setFeedback(t('notifyNativeUnavailable')); return; }
         if (typeof Notification === 'undefined') { report('unsupported'); return; }
         if (Notification.permission !== 'granted') { report(Notification.permission); return; }
         new Notification(title, { body: message });
@@ -367,10 +404,10 @@ function SettingsModal(props) {
     if (!file) return;
     const owner = currentSkinChoice();
     readImageData(file).then((dataUrl) => api('background.set', { area, dataUrl, forPreset: true }))
-        .then((saved) => {
+        .then(async (saved) => {
           const layer = { mode: 'image', imageUrl: saved.url };
           const layers = { [area]: layer };
-          if (area === 'planning' && currentSkinChoice() === owner && window.confirm(t('bgSyncAsk'))) layers.study = layer;
+          if (area === 'planning' && currentSkinChoice() === owner && await confirmPlanner(t('bgSyncAsk'), t)) layers.study = layer;
           const next = updateSkinBackground(owner, layers);
           if (!next) return;
           return hydrateBackgrounds(next, Object.keys(layers)).then((result) => {
@@ -404,7 +441,7 @@ function SettingsModal(props) {
     hydrateBackgrounds(next).catch(() => {});
   };
 
-  const saveCurrentSkin = () => {
+  const saveCurrentSkin = async () => {
     const name = String(skinName || '').trim();
     if (!name) {
       setFeedback(t('skinNameRequired'));
@@ -412,7 +449,7 @@ function SettingsModal(props) {
     }
     try {
       const clean = Array.from(name).slice(0, 24).join('');
-      if (Object.hasOwn(userSkins(), clean) && !window.confirm(t('skinOverwrite'))) return;
+      if (Object.hasOwn(userSkins(), clean) && !await confirmPlanner(t('skinOverwrite'), t)) return;
       const saved = saveUserSkin(name);
       chooseSkin(`user:${saved}`);
       setSkinName('');
@@ -423,9 +460,9 @@ function SettingsModal(props) {
   };
 
 
-  const removeCurrentSkin = () => {
+  const removeCurrentSkin = async () => {
     const name = skinChoice.slice(5);
-    if (!window.confirm(t('skinDeleteConfirm').replace('{name}', name))) return;
+    if (!await confirmPlanner(t('skinDeleteConfirm').replace('{name}', name), t)) return;
     if (!deleteUserSkin(name)) return;
     chooseSkin(`builtin:${currentSkin()}`);
     setFeedback(t('skinDeleted'));
@@ -695,6 +732,7 @@ function SettingsModal(props) {
           h('button', { type: 'button', className: 'lp-btn-ghost', onClick: refreshNow, disabled: refreshingRegion || regionDraftChanged }, t('calendarRefreshNow')))),
       group('studyTipTitle',
         switchRow('tipAutoGenerate', 'settingsStudyAdviceHint', form.dailyAdvice !== false, (next) => set('dailyAdvice', next))),
+      h(LocalPlannerSettings, { t }),
       advanced('sectionData',
         h(
           'div',
@@ -716,15 +754,22 @@ function SettingsModal(props) {
       { className: 'lp-settings-sections' },
       group('sectionNotify',
         switchRow('fSystemNotify', 'fSystemNotifyHint', form.systemNotify !== false, (next) => set('systemNotify', next)),
+        h('label', { className: 'lp-field' },
+          h('span', null, t('fNotificationHost')),
+          h('select', { className: 'lp-select', value: form.notificationHost || 'auto',
+            onChange: (event) => set('notificationHost', event.target.value) },
+          ['auto', 'dsh', 'chatgpt'].map((host) => h('option', { key: host, value: host }, t('notifyHost_' + host)))),
+          h('span', { className: 'lp-meta' }, t('fNotificationHostHint'))),
+        switchRow('fPanelNotify', 'fPanelNotifyHint', form.panelNotify !== false, (next) => set('panelNotify', next)),
         h(
           'div',
           { className: 'lp-toolbar', style: { marginTop: 6 } },
           h('button', { className: 'lp-btn-ghost', type: 'button', onClick: testNotify,
             disabled: testingNotification, 'aria-busy': testingNotification }, t('notifyTest')),
-          permission === 'granted'
+          !browserNotificationsAllowed || permission === 'granted'
             ? null
             : h('button', { className: 'lp-btn-ghost', type: 'button', onClick: askPermission }, t('enableNotify')),
-          h('span', { className: 'lp-settings-status' }, t('notifyState').replace('{s}', t('notifyPermission_' + permission))),
+          browserNotificationsAllowed && h('span', { className: 'lp-settings-status' }, t('notifyState').replace('{s}', t('notifyPermission_' + permission))),
         ),
         feedback ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
       ),

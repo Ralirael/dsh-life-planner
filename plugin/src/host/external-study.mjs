@@ -14,7 +14,7 @@ const OVERRIDE = 'AGENTS.override.md'
 const START = '<!-- BEGIN DSH LEARNING PRESET -->'
 const END = '<!-- END DSH LEARNING PRESET -->'
 const rules = START + '\n' + readFileSync(new URL('../../templates/external-agent.md', import.meta.url), 'utf8').trim() + '\n' + END
-const overrideRules = START + '\n在处理学习任务前，请先读取同目录的 AGENTS.md，按其中的 DSH 学习模式预设执行。\n' + END
+const overrideRules = START + '\n在处理学习任务前，请先读取同目录的 AGENTS.md，按其中的 Life Planner 学习模式预设执行。\n' + END
 const kitFiles = {
   'study.mjs': './study-workspace-agent.mjs',
   'study-knowledge.mjs': './study-knowledge.mjs',

@@ -44,3 +44,4 @@ plugin/.npmrc
 
 # pnpm 11 writes machine-local storeDir here
 plugin/pnpm-workspace.yaml
+chatgpt-plugin/pnpm-workspace.yaml

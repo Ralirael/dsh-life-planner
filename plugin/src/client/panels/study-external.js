@@ -73,8 +73,8 @@ function ExternalStudyTab({ t, onReload }) {
     setForm(request);
     setPreview(details);
   });
-  const togglePermission = (folder, capability, enabled, confirmKey) => {
-    if (enabled || window.confirm(t(confirmKey))) {
+  const togglePermission = async (folder, capability, enabled, confirmKey) => {
+    if (enabled || await confirmPlanner(t(confirmKey), t)) {
       perform(() => api('external-study.permissions', { id: folder.id, capability, enabled: !enabled }).then(setFolders));
     }
   };
@@ -147,8 +147,8 @@ function ExternalStudyTab({ t, onReload }) {
               !folder.missing && h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
                 onClick: () => refreshPreset(folder) }, t('studyExternalRefreshPreset')),
               h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
-                onClick: () => {
-                  if (window.confirm(t(folder.parentGroupId ? 'studyGroupReturnConfirm' : 'studyExternalDetachConfirm'))) {
+                onClick: async () => {
+                  if (await confirmPlanner(t(folder.parentGroupId ? 'studyGroupReturnConfirm' : 'studyExternalDetachConfirm'), t)) {
                     perform(() => (folder.parentGroupId
                       ? api('study-group.management', { id: folder.parentGroupId, taskId: folder.taskId, externalManagement: false })
                       : api('external-study.detach', { id: folder.id, groupId: folder.groupId })).then(afterChange));

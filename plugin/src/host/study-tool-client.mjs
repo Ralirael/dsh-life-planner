@@ -7,7 +7,7 @@ import { isPlanningTool } from './planning-tool-names.mjs'
 
 export async function studyToolClient(root, settings, command, params) {
   const grants = [settings.toolGrant, settings.planningGrant, settings.profileGrant].filter(Boolean)
-  if (!grants.length) throw new Error('Enable study, planning or profile access for this workspace in DSH first.')
+  if (!grants.length) throw new Error('Enable study, planning or profile access for this workspace in Life Planner first.')
   const names = [KIT, TOOL_REQUESTS]
   const queue = join(root, ...names)
   mkdirSync(queue, { recursive: true })
@@ -22,7 +22,7 @@ export async function studyToolClient(root, settings, command, params) {
   if (!name || (name !== 'tools' && !planning && !/^study_[a-z_]{1,52}$/.test(name))) throw new Error('Pass a study tool name or planning tool name from the tools list.')
   const profile = name === 'study_profile_read' || name === 'study_profile_update'
   const grant = name === 'tools' ? grants[0] : planning ? settings.planningGrant : profile ? settings.profileGrant : settings.toolGrant
-  if (!grant) throw new Error(`Enable ${planning ? 'planning' : profile ? 'profile' : 'study'} access for this workspace in DSH first.`)
+  if (!grant) throw new Error(`Enable ${planning ? 'planning' : profile ? 'profile' : 'study'} access for this workspace in Life Planner first.`)
   const input = params[1]
   let args = {}
   if (input === '-') {
@@ -47,7 +47,7 @@ export async function studyToolClient(root, settings, command, params) {
     if (!next.pending) return next
     await sleep(200)
   } while (Date.now() < end)
-  return { id, pending: true, message: 'Open DSH to sync, then use result with this ID. Do not resubmit while pending.' }
+  return { id, pending: true, message: 'Open Life Planner to sync, then use result with this ID. Do not resubmit while pending.' }
 
   function result(id, checkPending = false) {
     const file = entry(root, [...names, id + '.response.json'], 'file', 2 * 1024 * 1024)
@@ -62,10 +62,10 @@ export async function studyToolClient(root, settings, command, params) {
     }
     const processing = entry(root, [...names, id + '.processing.json'])
     if (processing && Date.now() - statSync(processing).mtimeMs > 180000) {
-      return { id, ok: false, error: 'DSH was interrupted while processing. Check the study data before retrying.' }
+      return { id, ok: false, error: 'Life Planner was interrupted while processing. Check the study data before retrying.' }
     }
     if (!processing && entry(root, [...names, id + '.receipt.json'])) {
-      return { id, ok: false, error: 'DSH processed this request, but its response is no longer available.' }
+      return { id, ok: false, error: 'Life Planner processed this request, but its response is no longer available.' }
     }
     if (checkPending && !processing && !entry(root, [...names, id + '.request.json'])) {
       if (entry(root, [...names, id + '.response.json']) || entry(root, [...names, id + '.processing.json'])) return result(id)

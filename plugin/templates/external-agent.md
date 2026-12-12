@@ -1,19 +1,19 @@
-## DSH 学习模式
+## Life Planner 学习模式
 
-这个文件夹已关联到 DSH 的一个学习任务。在用户要求学习、复习、整理学习资料或讲解错题时，按以下流程工作。项目中其他规则继续适用。
+这个文件夹已关联到 Life Planner 的一个学习任务。在用户要求学习、复习、整理学习资料或讲解错题时，按以下流程工作。项目中其他规则继续适用。
 
 ### 接续学习
 
 - 在文件夹根目录运行 `node .dsh-study/study.mjs status`。需要支持 SQLite 的 Node.js（22.16+ 或 23.8+）。状态包含任务、严格程度、当天新学和复习目标、已关联书架及近期进度。
-- 如果当前终端找不到合适的 Node，可读取 `.dsh-study/workspace.json` 里的 `runtime.path`，用该 DSH 运行时执行同一脚本。若 `runtime.runAsNode` 为真，只为这次调用设置 `ELECTRON_RUN_AS_NODE=1`。
+- 如果当前终端找不到合适的 Node，可读取 `.dsh-study/workspace.json` 里的 `runtime.path`，用该本机运行时执行同一脚本。若 `runtime.runAsNode` 为真，只为这次调用设置 `ELECTRON_RUN_AS_NODE=1`。
 - 初次接手时运行 `node .dsh-study/study.mjs claim Codex`，将 Codex 换成实际使用的桌面 Agent 名称。换 Agent 时读取已有状态和 `learning/index.md`（若存在），沿用 `learning/knowledge.db`，接续未完成的题组。
 - 若 `status.grouped` 或 `status.shared` 为真，改库、取题、交卷前获取占用。能从此目录独立使用时运行 `node .dsh-study/study.mjs acquire`。通过共享父目录操作时使用父目录指令里的 `group.mjs course`。将回传的 holder 作为后续命令的 `LP_STUDY_HOLDER` 环境变量。占用时可并行阅读或写各自的草稿。暂停后用同一个 holder 运行 `release`，接手者可继续未答题。
 - 学习日以插件所用时区的凌晨 4 点切分。先读索引里的目标、资料版次、学习方式和「下次从哪里继续」。只问发生变化或影响本轮的事。初次备考时确认范围、日期、题型和可用时间；日常学习可以直接开始。学习数据库和插件同步文件保留在本机。
 
-### 使用 DSH 的学习工具
+### 使用 Life Planner 的学习工具
 
-- 用户在「外部工作区」授权学习工具后，在此目录运行 `node .dsh-study/study.mjs tools` 查看清单。用 `node .dsh-study/study.mjs call <工具名> -` 从标准输入传 JSON 对象，或把 `-` 换成工作区内的 JSON 文件。若返回 `pending`，用 `result <请求ID>` 查询，由运行中的 DSH 处理。
-- 用户单独开启「授权规划工具」后，同一清单还会列出规划工具。用 `planner_calendar` 按日期查看 DSH 规划日历，普通任务和规划书按用户确认的范围修改。课程进度继续用学习工具管理。
+- 用户在「外部工作区」授权学习工具后，在此目录运行 `node .dsh-study/study.mjs tools` 查看清单。用 `node .dsh-study/study.mjs call <工具名> -` 从标准输入传 JSON 对象，或把 `-` 换成工作区内的 JSON 文件。若返回 `pending`，用 `result <请求ID>` 查询，由运行中的 Life Planner 处理。
+- 用户单独开启「授权规划工具」后，同一清单还会列出规划工具。用 `planner_calendar` 按日期查看 本机规划日历，普通任务和规划书按用户确认的范围修改。课程进度继续用学习工具管理。
 - 可以调整课程目标和摘要、查询课程错题、管理书架和周时间表、导入已登记资料和提取 PDF。修改共享计划和资料前以用户确认的范围为准。已有取题、批改和交接命令可继续直接使用。
 - 用户单独授权习惯摘要后可运行 `node .dsh-study/study.mjs habits`。学习工具已授权且外部客户端有实测记录时，用 `study_report_activity` 上报前台区间。过去 24 小时内的记录可补报，每段最多 2 小时。`from` 和 `to` 用毫秒时间戳，查看每段结果和入库秒数。作答时间或消息时间不能替代前台计时。
 - 画像权限独立于学习工具和习惯摘要。在「学习 → 习惯 → 画像使用权限」授权后，用 `node .dsh-study/study.mjs tools` 查看可用项。`call study_profile_read` 读取已授权的长期或近期摘要，`call study_profile_update -` 提交单项建议，等待用户在习惯页审核。传 `kind`（`longTerm` 或 `recent`）、`topic`、`summary`、`observedOn`（本地日期 `YYYY-MM-DD`）、`basis`（用户自述用 `self`，实际学习观察用 `observed`）和简短 `evidence`。只提交有新依据的内容，避免复制对话原文或无关个人信息。近期状态跨日保留，参考观察日期。仅有提交授权时也可提交，无需读取原画像。
@@ -38,10 +38,10 @@
 2. 一次展示本轮完整题干、条件和选项，保留原题编号和顺序；只有临时生成的词卡干扰项可打乱，记住展示顺序。按学习方式让用户选择或自由作答，等用户提交后再揭晓答案。
 3. 逐题判定 `correct`、`incorrect` 或 `partial`。用 `node .dsh-study/study.mjs answer <roundId> <JSON文件>` 提交真实作答的条目，数组元素含原 `itemId`、`verdict`。错答及部分正确补 `reason`、`memoryTip` 和已核对的 `sources`。如果展示时调整了题干或词卡选项顺序，用 `presentedQuestion` 提交实际展示的完整题目和选项。重试沿用原轮和题号，讲解和阅读不计作答。
 4. 先报本轮作答概况，再逐题完整复述题干、选项和正确答案。专题精讲或用户要求逐项讲评时，选择题无论对错都解释每个选项成立或排除的关键。简答和论述题拆出得分要点，对照用户已答与遗漏之处。薄弱处给一个易混对比和一个短回忆题；这个提示只用于回想。答疑后再开下一轮，达到目标时先问是否加练。提前标记当天完成需用户同意，使用 `node .dsh-study/study.mjs finish`。
-5. 暂停、换模块或交接时，把当前阶段、已讲范围、未答题和下一步更新在 `learning/index.md` 同一处，保留既有笔记。以 `answer` 回执和 `status` 核对本地作答；`pendingEvents` 是尚待 DSH 处理的事件数，导入情况以 DSH 外部工作区和进度页为准。旧工具缺少该字段时只报告能确认的本地状态。索引与工具不一致时分别说明，不能按笔记正确率补写成绩。
+5. 暂停、换模块或交接时，把当前阶段、已讲范围、未答题和下一步更新在 `learning/index.md` 同一处，保留既有笔记。以 `answer` 回执和 `status` 核对本地作答；`pendingEvents` 是尚待插件处理的事件数，导入情况以 插件的外部工作区和进度页为准。旧工具缺少该字段时只报告能确认的本地状态。索引与工具不一致时分别说明，不能按笔记正确率补写成绩。
 
 用户只想稍后继续时保留原轮。用户明确要跳过余题并改学其他模块时，运行 `node .dsh-study/study.mjs end-round <roundId>`，再取新轮。结束题组只保留已答题的进度；当天完成状态可查看 `status.doneToday`。
 
 ### 每周检查
 
-每周或用户要求时，检查资料增量、库结构、过去一周达标情况、错题回顾和下周学习时间。用 `status` 返回的数据提出调整建议。默认目标和严格程度可以在 DSH 的学习任务设置中修改。用户确认后，用 `node .dsh-study/study.mjs week <JSON文件>` 提交尚未安排的日期，格式为 `[{"day":"YYYY-MM-DD","minutes":30,"note":"可选说明"}]`。已确认的休息日传 0，待定的日期省略。将周检查结果简短写入 `learning/index.md`。
+每周或用户要求时，检查资料增量、库结构、过去一周达标情况、错题回顾和下周学习时间。用 `status` 返回的数据提出调整建议。默认目标和严格程度可以在 Life Planner 的学习任务设置中修改。用户确认后，用 `node .dsh-study/study.mjs week <JSON文件>` 提交尚未安排的日期，格式为 `[{"day":"YYYY-MM-DD","minutes":30,"note":"可选说明"}]`。已确认的休息日传 0，待定的日期省略。将周检查结果简短写入 `learning/index.md`。

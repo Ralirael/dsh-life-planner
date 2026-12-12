@@ -5,6 +5,43 @@ const SKIN_PROFILES_KEY = 'lpSkinProfiles.v2';
 const DEFAULT_SKIN_CHOICE = 'builtin:default';
 const APPEARANCE_AREAS = ['planning', 'study'];
 
+function initializePlannerAppearance() {
+  const initial = loadAppearance();
+  applyAppearance(initial, { persist: false });
+  const warm = () => currentAppearance() === initial && hydrateBackgrounds(initial, ['planning'])
+    .then(() => {
+      if (currentAppearance() === initial) return hydrateBackgrounds(initial, ['study']);
+    })
+    .catch(() => {});
+  const storedAppearance = api('ui')
+    .then((ui) => {
+      if (!ui) return;
+      setHostUi(ui);
+      restoreHostSkin(ui.activeSkin, ui.skinChoice);
+      const merged = loadAppearance();
+      applyAppearance(merged, { persist: false });
+      hydrateBackgrounds(merged).catch(() => {});
+    })
+    .catch(() => {});
+  const syncBackgrounds = () => storedAppearance.then(() => api('background.info'))
+    .then((info) => {
+      if (!info) return;
+      setLegacyBackgroundAssets({
+        planning: info.assets?.planning || info.planning,
+        study: info.assets?.study || info.study,
+      });
+      migrateSkinProfiles();
+      const next = loadAppearance();
+      applyAppearance(next, { persist: false });
+      hydrateBackgrounds(next).catch(() => {});
+    })
+    .catch(() => {});
+  setTimeout(syncBackgrounds, 50);
+  setTimeout(syncBackgrounds, 900);
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 1500 });
+  else setTimeout(warm, 200);
+}
+
 // The artwork ships with the plugin, so every install starts with a background.
 const BUILTIN_BACKGROUND_URL = '/life-planner/api/background?area=default&v=1'
 
@@ -56,6 +93,44 @@ let HOST_UI = null;
 let legacyBackgroundAssets = {};
 let localSkinProfiles = {};
 let changedSkinProfiles = {};
+let skinSelectionSave = null;
+
+function watchSharedAppearance() {
+  let active = true;
+  let loading = false;
+  const hasEdits = () => Boolean(hostSaveTimer || skinSelectionSave || Object.keys(changedSkinProfiles).length);
+  const refresh = async () => {
+    if (loading || hasEdits() || document.visibilityState === 'hidden') return;
+    loading = true;
+    try {
+      if (!(await api('local.status')).shared || !active) return;
+      const ui = await api('ui', undefined, { fresh: true });
+      if (!ui || !active || hasEdits() || JSON.stringify(ui) === JSON.stringify(HOST_UI)) return;
+      const local = cachedAppearanceValue(SKIN_PROFILES_KEY);
+      if (ui.skinProfiles) {
+        localSkinProfiles = {};
+        try { localStorage.setItem(SKIN_PROFILES_KEY, JSON.stringify(ui.skinProfiles)); } catch {}
+      } else if (Object.keys(local).length) {
+        // Old hosts may supply only the legacy fields. The migration reads them once.
+        localSkinProfiles = local;
+      }
+      setHostUi(ui);
+      restoreHostSkin(ui.activeSkin, ui.skinChoice, true);
+      const next = loadAppearance();
+      applyAppearance(next, { persist: false });
+      await hydrateBackgrounds(next);
+    } catch {
+      // A disconnected peer leaves the last usable appearance in place.
+    } finally { loading = false; }
+  };
+  const timer = setInterval(refresh, 15000);
+  document.addEventListener('visibilitychange', refresh);
+  return () => {
+    active = false;
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', refresh);
+  };
+}
 
 function setHostUi(ui) {
   HOST_UI = ui && typeof ui === 'object' ? ui : null;
@@ -282,11 +357,9 @@ function maskGradient(mask) {
  * Apply the appearance by writing one stylesheet plus per-page layers. Sizes are
  * emitted as variables so the tree, board and study panels inherit them.
  */
-// Background bytes are fetched once and exposed as blob URLs. A plain CSS url
-// cannot carry the page's request headers, so this is what actually works in
-// the desktop shell.
+// Each host prepares a local image URL after fetching the protected bytes.
 const BACKGROUND_BLOBS = { planning: '', study: '' };
-// The URL a blob belongs to, so a reload never fetches the same image twice.
+// Remember the source route, so refreshing the same profile reuses its image.
 const BACKGROUND_SOURCES = { planning: '', study: '' };
 const BACKGROUND_PENDING = Object.create(null);
 
@@ -297,28 +370,22 @@ async function hydrateBackgrounds(appearance, onlyAreas) {
     const url = layer && layer.imageUrl;
     if (!url || layer.mode !== 'image') return { area, ok: true, skipped: true };
     if (BACKGROUND_SOURCES[area] === url && BACKGROUND_BLOBS[area]) return { area, ok: true, cached: true };
-    const absolute = (() => {
-      try {
-        const base = (typeof document !== 'undefined' && document.baseURI) || 'http://dsh.internal/'
-        return new URL(url, base).toString()
-      } catch {
-        return url
-      }
-    })()
     if (!BACKGROUND_PENDING[url]) {
-      BACKGROUND_PENDING[url] = fetch(absolute).then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
+      BACKGROUND_PENDING[url] = loadPlannerImage(url).then((blob) => {
         if (!blob || blob.size === 0) throw new Error('empty image');
         return blob;
       }).finally(() => { delete BACKGROUND_PENDING[url]; });
     }
     try {
       const blob = await BACKGROUND_PENDING[url];
-      if (currentAppearance().background[area]?.imageUrl !== url) return { area, ok: true, skipped: true };
-      if (BACKGROUND_SOURCES[area] === url && BACKGROUND_BLOBS[area]) return { area, ok: true, cached: true };
-      if (BACKGROUND_BLOBS[area]) URL.revokeObjectURL(BACKGROUND_BLOBS[area]);
-      BACKGROUND_BLOBS[area] = URL.createObjectURL(blob);
+      const source = await createPlannerBackgroundUrl(blob);
+      if (currentAppearance().background[area]?.imageUrl !== url ||
+          (BACKGROUND_SOURCES[area] === url && BACKGROUND_BLOBS[area])) {
+        if (source.startsWith('blob:')) URL.revokeObjectURL(source);
+        return { area, ok: true, skipped: true };
+      }
+      if (BACKGROUND_BLOBS[area].startsWith('blob:')) URL.revokeObjectURL(BACKGROUND_BLOBS[area]);
+      BACKGROUND_BLOBS[area] = source;
       BACKGROUND_SOURCES[area] = url;
       return { area, ok: true };
     } catch (error) {
@@ -449,8 +516,8 @@ function applyAppearance(value, { persist = true } = {}) {
     const layer = background[area] || {};
     const mask = layer.mask || { on: false };
     const selector = area === 'study' ? '.lp-page.lp-study' : '.lp-page:not(.lp-study)';
-    const source = layer.mode === 'image'
-      ? (BACKGROUND_SOURCES[area] === layer.imageUrl && BACKGROUND_BLOBS[area]) || layer.imageUrl : '';
+    const source = layer.mode === 'image' && BACKGROUND_SOURCES[area] === layer.imageUrl
+      ? BACKGROUND_BLOBS[area] : '';
     const solid = layer.mode === 'color' && layer.color ? layer.color : '';
     const keep = Math.round((1 - appearance.surface) * 100);
     const surface = `color-mix(in srgb, ${surfaceBase} ${keep}%, transparent)`;
@@ -474,13 +541,22 @@ function applyAppearance(value, { persist = true } = {}) {
     const tint = mix(Math.round((1 - layer.opacity) * 100));
     const overlay = `linear-gradient(${tint}, ${tint})`;
     const fade = maskGradient(mask);
+    const inlineImage = source.startsWith('data:');
     css.push(
       `${selector}{--lp-surface-bg:${surface};` +
         `--lp-control-bg:color-mix(in srgb, var(--dsw-alias-bg-base) ${keepControl}%, transparent);` +
         // Dialogs stay almost opaque so the page behind cannot distract reading or input.
         `--lp-modal-bg:color-mix(in srgb, var(--dsw-alias-bg-base) 97%, transparent);` +
-        `--lp-bg-color:var(--dsw-alias-bg-base);--lp-bg-image:url("${source}");--lp-bg-overlay:${overlay};--lp-bg-fade:${fade};}`,
+        `--lp-bg-color:var(--dsw-alias-bg-base);--lp-bg-overlay:${overlay};--lp-bg-fade:${fade};` +
+        (inlineImage ? 'isolation:isolate;background-image:none;}' : `--lp-bg-image:url("${source}");}`),
     );
+    if (inlineImage) {
+      // Keep large data URLs separate from CSS variable substitution in Chromium.
+      const backdrop = 'content:"";position:absolute;inset:0;pointer-events:none;';
+      css.push(`${selector}::before{${backdrop}z-index:-2;background-image:url("${source}");` +
+        'background-size:var(--lp-bg-size,cover);background-position:var(--lp-bg-pos,center);background-repeat:no-repeat;}',
+      `${selector}::after{${backdrop}z-index:-1;background-image:var(--lp-bg-fade),var(--lp-bg-overlay);}`);
+    }
   }
   sheet.textContent = css.join('\n');
   document.documentElement.dataset.lpAccent = accent.planning || accent.study ? 'custom' : 'default';
@@ -559,6 +635,8 @@ function applySkinChoice(value) {
 }
 
 function readImageData(blob) {
+  // The desktop bridge already transports validated, base64-encoded bytes.
+  if (typeof blob?.dataUrl === 'string') return Promise.resolve(blob.dataUrl);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
@@ -575,9 +653,7 @@ async function exportAppearance(name) {
   ));
   const assets = {};
   for (const url of urls) {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    assets[url] = await readImageData(await response.blob());
+    assets[url] = await readImageData(await loadPlannerImage(url));
   }
   return JSON.stringify({ version: 2, name, skin, appearance, assets }, null, 2);
 }

@@ -13,7 +13,7 @@ export class PlannerBackupError extends Error {
 // jobs, undo buffers, session permissions and generated advice are local state.
 const TABLES = [
   'subjects', 'topics', 'shelf_items', 'study_tasks', 'study_plan', 'study_task_materials', 'study_materials',
-  'study_day_progress', 'study_day_targets', 'study_time_targets', 'study_habits', 'study_activity',
+  'study_day_progress', 'study_day_targets', 'study_time_targets', 'study_habits', 'study_activity', 'study_activity_overlap',
   'completion_events', 'mistakes', 'external_study_workspaces', 'external_study_links',
   'native_study_answer_receipts',
   'study_groups', 'study_group_tasks', 'study_group_days',
@@ -94,7 +94,8 @@ export function prepareBackup(db, payload) {
     throw new PlannerBackupError('无效的插件备份 / Invalid planner backup')
   }
   const tables = TABLES.map((name) => {
-    const rows = name === 'native_study_answer_receipts' && !Object.hasOwn(payload.tables, name) ? [] : payload.tables[name]
+    const optional = name === 'native_study_answer_receipts' || name === 'study_activity_overlap'
+    const rows = optional && !Object.hasOwn(payload.tables, name) ? [] : payload.tables[name]
     if (!Array.isArray(rows)) throw new PlannerBackupError(`无效的备份分区 / Invalid backup table: ${name}`)
     const columns = db.prepare(`PRAGMA table_info(${name})`).all()
     const names = columns.map((column) => column.name)
