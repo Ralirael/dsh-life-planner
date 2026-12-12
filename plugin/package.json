@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-life-planner",
-  "version": "0.9.51",
+  "version": "0.9.52",
   "private": true,
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.19.0",

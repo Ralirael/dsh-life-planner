@@ -9,6 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildPortableClient } from '../../plugin/build-client.mjs'
+import { panelApi } from '../src/panel-reads.mjs'
 import { registerLocalInstallation } from '../../plugin/src/host/local-installations.mjs'
 import { openPlannerHost } from '../src/planner-host.mjs'
 import { desktopLabels } from '../src/locale.mjs'
@@ -116,6 +117,23 @@ try {
   process.env.LIFE_PLANNER_DEV = '1'
   const { activatePlanner } = await import('../../plugin/index.js')
   await withDesktop(toolRoot, toolHome, async (client, call) => {
+    const startup = await call('panel.read', ['snapshot', 'settings', 'learning', 'study-tasks'])
+    assert.ok(Array.isArray(startup.snapshot.data.items))
+    assert.ok(startup.settings.ok && startup.learning.ok && startup['study-tasks'].ok)
+    for (const route of ['item.delete', 'conversation.permissions', 'session', 'panel.read', 'dev.scan']) {
+      await assert.rejects(call('panel.read', ['snapshot', route]), /Invalid panel reads/)
+    }
+    const requests = []
+    const api = panelApi({ async callServerTool({ arguments: args }, options) {
+      requests.push([args.route, options.timeout])
+      if (args.route === 'item.add' || args.route === 'panel.read' || requests.length === 2) throw new Error('timeout')
+      return { _meta: { response: { ok: true, data: args.route } } }
+    } })
+    assert.deepEqual(await Promise.all([api('snapshot'), api('settings'), api('settings')]),
+      ['snapshot', 'settings', 'settings'])
+    assert.deepEqual(requests, [['panel.read', 3500], ['snapshot', 4500], ['settings', 4500], ['snapshot', 10000]])
+    await assert.rejects(api('item.add', { title: 'test' }, { timeout: 65000 }), /timeout/)
+    assert.deepEqual(requests.slice(4), [['item.add', 65000]], 'lost writes never replay')
     const descriptions = (await client.listTools()).tools
     for (const [id, title] of [['planning', '规划'], ['study', '学习']]) {
       const tool = descriptions.find(({ name }) => name === `life_planner_open_${id}`)

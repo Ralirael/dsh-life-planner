@@ -1,10 +1,14 @@
 # 文档索引
 
-> 适用版本：`plugin/package.json` = **0.9.37** ｜ 最后整理：2026-11-20
+> DSH 版本见 `plugin/package.json`，ChatGPT Desktop 版本见 `chatgpt-plugin/plugin.json`。
 
 本目录只保留**公开发布**的现行文档；历史草稿、审计底稿与进度笔记留在本机 `local/` 与未跟踪文件中，不进仓库。
 
 ## 1. 文档状态
+
+- DSH 的安装、预设与诊断见[安装与排查](./安装与排查.md)。
+- ChatGPT Desktop 的独立安装和逐对话授权见[插件说明](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)。
+- 本机共享、数据冲突处理及两个安装包的构建见[双宿主开发](./双宿主开发.md)。
 
 | 状态 | 含义 | 文件 |
 |---|---|---|
@@ -22,7 +26,7 @@
 6. [界面与外观](./界面与外观.md) —— 视图/分区/页签、字号、透明度、背景蒙版、皮肤。
 7. [学习模式](./学习模式.md) —— 学习任务模型、三种知识库、熟练度与出题规则。
 8. [安装与排查](./安装与排查.md) —— 两个 bundle 的职责、自检顺序、macOS 注意事项与日志关键字。
-9. [工具与路由](./工具与路由.md) —— 43 个工具、`/life-planner/api`、门控规则。
+9. [工具与路由](./工具与路由.md) —— DSH 工具、`/life-planner/api`、门控规则。
 10. [开发与验证](./开发与验证.md) —— 构建、冒烟、发布流程、验收清单。
 11. [双宿主开发与打包](./双宿主开发.md) —— DSH 与 ChatGPT Desktop 的共用代码、本机数据和独立安装包。
 11. [CHANGELOG](../CHANGELOG.md) → [macOS 安装和兼容性](./安装与排查.md)。

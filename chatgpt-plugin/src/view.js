@@ -1,30 +1,25 @@
 import { App } from '@modelcontextprotocol/ext-apps'
 import React from 'react'
+import { panelApi } from './panel-reads.mjs'
 import { createRoot } from 'react-dom/client'
 import { createPlannerPanels } from 'life-planner-panels'
 import { desktopLabels } from './locale.mjs'
 
 const root = document.getElementById('root')
-const app = new App({ name: 'Life Planner', version: LIFE_PLANNER_PLUGIN_VERSION })
-const pending = new Map()
-
-async function request(route, body) {
-  const result = await app.callServerTool({ name: 'life_planner_panel_request', arguments: { route, ...(body === undefined ? {} : { body }) } })
-  const response = result._meta?.response
-  if (!response?.ok) throw new Error(response?.error || '本机插件没有返回数据')
-  return response.data
+let api
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+let imageQueue = Promise.resolve()
+function loadPlannerImage(url) {
+  const task = imageQueue.then(async () => {
+    // Let React mount the active view and submit its data requests first.
+    await pause(120)
+    return readImage(url)
+  })
+  imageQueue = task.catch(() => {})
+  return task
 }
 
-function api(route, body, { fresh = false } = {}) {
-  if (body !== undefined || fresh) return request(route, body)
-  if (!pending.has(route)) {
-    const operation = request(route).finally(() => pending.delete(route))
-    pending.set(route, operation)
-  }
-  return pending.get(route)
-}
-
-async function loadPlannerImage(url) {
+async function readImage(url) {
   const parsed = new URL(url, 'http://planner.internal')
   if (parsed.origin !== 'http://planner.internal' || parsed.pathname !== '/life-planner/api/background') {
     throw new Error('图片必须由本机插件提供')
@@ -41,8 +36,9 @@ async function loadPlannerImage(url) {
     throw new Error('本机背景图片数据不完整')
   }
   const chunks = [first.base64]
-  for (let start = chunkSize; start < first.size; start += 6 * chunkSize) {
-    const count = Math.min(6, Math.ceil((first.size - start) / chunkSize))
+  for (let start = chunkSize; start < first.size; start += 2 * chunkSize) {
+    await pause(0)
+    const count = Math.min(2, Math.ceil((first.size - start) / chunkSize))
     const batch = Array.from({ length: count }, (_, index) => {
       const offset = start + index * chunkSize
       return readChunk(offset).then((part) => {
@@ -143,18 +139,42 @@ function DesktopPanels({ ui, t, initialPanel }) {
   )
 }
 
-app.onhostcontextchanged = applyTheme
-try {
-  await app.connect()
-  const context = app.getHostContext()
-  applyTheme(context)
-  const ui = createPlannerPanels(React, { api, loadPlannerImage, confirmPlanner })
-  const language = context?.locale || navigator.language
-  const t = desktopLabels(ui.localize, language)
-  ui.applySkin(ui.currentSkin())
-  ui.initializePlannerAppearance()
-  window.addEventListener('pagehide', ui.watchSharedAppearance(), { once: true })
-  createRoot(root).render(React.createElement(DesktopPanels, { ui, t, initialPanel: root.dataset.panel }))
-} catch {
-  root.textContent = '无法连接本机 Life Planner。请确认本地插件已启用，再重新打开面板。'
+async function connect() {
+  for (const timeout of [3500, 8000]) {
+    const client = new App({ name: 'Life Planner', version: LIFE_PLANNER_PLUGIN_VERSION })
+    client.onhostcontextchanged = applyTheme
+    try {
+      await client.connect(undefined, { timeout })
+      return client
+    } catch {
+      root.textContent = '正在重新连接本机插件…'
+      await pause(200)
+    }
+  }
+  throw new Error('Life Planner unavailable')
 }
+
+async function start() {
+  root.textContent = '正在连接本机插件…'
+  try {
+    const app = await connect()
+    api = panelApi(app)
+    const context = app.getHostContext()
+    applyTheme(context)
+    const ui = createPlannerPanels(React, { api, loadPlannerImage, confirmPlanner })
+    const language = context?.locale || navigator.language
+    const t = desktopLabels(ui.localize, language)
+    ui.applySkin(ui.currentSkin())
+    ui.initializePlannerAppearance()
+    window.addEventListener('pagehide', ui.watchSharedAppearance(), { once: true })
+    createRoot(root).render(React.createElement(DesktopPanels, { ui, t, initialPanel: root.dataset.panel }))
+  } catch {
+    root.textContent = '暂时无法连接本机 Life Planner。'
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = '重新连接'
+    button.addEventListener('click', start, { once: true })
+    root.append(button)
+  }
+}
+void start()
