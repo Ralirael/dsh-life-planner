@@ -1,6 +1,6 @@
 # plugin/ —— dsh-life-planner 实现说明
 
-版本见 `package.json`（当前 0.9.37）。需求、架构、界面、工具清单见上级文档：
+版本见 `package.json`。需求、架构、界面、工具清单见上级文档：
 
 - [需求台账](../docs/需求台账.md)
 - [架构与数据](../docs/架构与数据.md)
@@ -14,7 +14,7 @@
 node build-client.mjs      # src/client/** → client.js（带三重防回归断言）
 node --check index.js
 node --check client.js
-node test/smoke.mjs        # 宿主，含 43 个工具、路由、去重索引、外观持久化
+node test/smoke.mjs        # 宿主，含 规划与学习工具、路由、去重索引、外观持久化
 node test/smoke-client.mjs # 客户端，含 5 个插槽注册
 ```
 
@@ -26,7 +26,7 @@ node test/smoke-client.mjs # 客户端，含 5 个插槽注册
 plugin/
 ├─ package.json        bundle 清单（dsh.bundle.patch + dsh.client）
 ├─ cordis.patch.yml    插入 life-planner 一行（插件级开关默认值）
-├─ index.js            Host：SQLite 存储、/life-planner/api 路由、43 个工具
+├─ index.js            Host：SQLite 存储、/life-planner/api 路由、规划与学习工具
 ├─ client.js           **构建产物**：由 build-client.mjs 从 src/client/ 拼接
 ├─ build-client.mjs    零依赖构建脚本（固定加载顺序 + 占位符/产物断言 + 版本注入）
 ├─ assets/             随包分发的默认背景图（default-background.webp）

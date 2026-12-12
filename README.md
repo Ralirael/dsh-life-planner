@@ -2,9 +2,9 @@
 
 DSH Desktop 的**任务计划 + 学习模式**插件：任务树、日历、看板、学习工作区、错题与习惯都在同一个本地应用里，资料和记录保存在本机 SQLite。今日建议可通过 DSH 调用 DeepSeek。
 
-同仓库还维护 [ChatGPT Desktop 本地版](chatgpt-plugin/README.md)。两个宿主共用面板源码和本机业务逻辑，安装包分别构建。本机安装和跨宿主测试见 [双宿主开发与打包](docs/双宿主开发.md)。
+同仓库还维护 [ChatGPT Desktop 本地版](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)。两个宿主共用面板源码和本机业务逻辑，安装包分别构建。本机安装和跨宿主测试见 [双宿主开发与打包](docs/双宿主开发.md)。
 
-当前版本 **0.9.51**，要求 **DSH ≥ 0.2.1-rc.4**。运行时 Node 22 系列需 **22.16.0** 或更新版本，其他版本需 **23.8.0** 或更新版本。
+当前版本 **0.9.52**，要求 **DSH ≥ 0.2.1-rc.4**。运行时 Node 22 系列需 **22.16.0** 或更新版本，其他版本需 **23.8.0** 或更新版本。
 Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架去重、无边框窗口拖动、日历折叠均已内置。
 
 界面自带一张随包分发的默认背景图（`plugin/assets/default-background.webp`，1920×1080 webp），装好即有背景。
@@ -36,7 +36,7 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 
 ## 选择安装包
 
-[下载发布版](https://github.com/Ralirael/dsh-life-planner/releases/latest)。ChatGPT Desktop 请选择 `chatgpt-life-planner-0.1.5.zip`，按照[独立安装说明](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)操作。以下步骤适用于 `dsh-life-planner-0.9.51.zip`。
+[下载发布版](https://github.com/Ralirael/dsh-life-planner/releases/latest)。ChatGPT Desktop 请选择 `chatgpt-life-planner-0.1.6.zip`，按照[独立安装说明](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)操作。以下步骤适用于 `dsh-life-planner-0.9.52.zip`。
 
 ### DSH 安装前必读，两个 bundle 都要装
 
@@ -82,7 +82,7 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 2. 已**重启** DSH。
 3. **新建会话**：预设下拉里有「学习模式」。
 4. 选中「学习模式」发一句话：工具里出现 `study_task_list` / `study_next_questions`。
-5. 设置弹窗标题版本为 **v0.9.51**。
+5. 设置弹窗标题版本为 **v0.9.52**。
 
 ---
 
@@ -90,10 +90,10 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 
 ### 任务计划
 
-- **单一节点类型**：所有节点都是任务；分类由创建时的最顶层祖先决定，移动或改名不变，也可手动改。
-- **四种视图**：任务树、日历、看板、已归档。
+- **单一节点类型**：所有节点都是任务；创建时可指定类别，默认从顶层祖先推导。普通任务跨分类拖动时跟随目标类别，改名不会改变类别。
+- **规划页**包含日历、工作树、看板、规划书和已归档的任务。ChatGPT Desktop 另有「对话权限」。
 - **标签与分类库**：可增删；删除只影响候选列表，不改已有任务的数据。
-- **提醒**：按工作日/周末时段、最小间隔、每日上限、顺延上限扫描；宿主在面板关闭时也会尝试发送系统通知。
+- **提醒**：按工作日/周末时段、最小间隔、每时段上限、顺延上限扫描；宿主在面板关闭时也会尝试发送系统通知。
 - **批量操作**：多选归档/完成、拖拽改期、键盘操作。
 
 ### 学习模式
@@ -126,8 +126,8 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 - **规划页**：任务树新建/拖拽/多选；日历改期（向下滚动折叠日历、向上滚动或点「展开日历」恢复）；看板看状态；归档页恢复或清理。
 - **学习页**：今日学习、学习规划、书架、错题集、习惯、外部工作区六个页签。
 - **窗口拖动**（macOS 无边框）：拖动插件页头空白处或页签间隙即可移动窗口；页签仍可正常点击。
-- **数据位置**：`~/.dsh/life-planner/`；每个学习对话的知识库在工作区 `learning/knowledge.db`。
-- **备份/迁移**：在「规划 → 设置 → 通用设置」导出或导入 JSON。备份包含规划、学习索引与进度、书架条目、错题、习惯和皮肤背景。新格式补回缺失的数据，保留本机已有记录。学习目录和原始资料文件需另行复制。详见[备份和恢复](docs/安装与排查.md#备份和恢复)。
+- **数据位置**见[双宿主存储规则](docs/双宿主开发.md#数据位置)。DSH 首装默认使用 `~/.dsh/life-planner/`；每个学习对话的知识库在工作区 `learning/knowledge.db`。
+- **备份/迁移**：在「规划 → 设置 → 通用设置」导出或导入 JSON。备份包含规划、学习索引与进度、书架条目、错题、习惯和皮肤背景。新格式补回缺失的数据，保留本机已有记录。JSON 不含习惯画像及会话授权。学习目录和原始资料文件需另行复制。详见[备份和恢复](docs/安装与排查.md#备份和恢复)。
 
 ## 隐私
 
@@ -165,10 +165,14 @@ ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" plugin/test/tools/runtime-probe.m
 
 更多细节见 [docs/README.md](docs/README.md)。
 
-## 目录结构
+## 仓库目录结构
+
+两个安装包按宿主分别打包，目录内容有所不同。
 
 ```
 .
+├── chatgpt-plugin/ ChatGPT Desktop 本机服务、面板、技能与测试
+├── tools/          两端打包工具
 ├── plugin/         host、client、构建器、assets、src、templates、locale、test
 ├── study-preset/   「学习模式」预设
 ├── docs/           需求、架构、界面、学习、工具、安装排查、开发、速查、审计
@@ -182,7 +186,7 @@ ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" plugin/test/tools/runtime-probe.m
 - 学习日按**凌晨 04:00** 切分；日历与提醒按自然日。
 - 书架目录列表上限 800 项（复制到学习工作区时仍全量）。
 - 会话标题栏的「计划」开关授权规划日历、普通任务和规划书。学习模式预设单独授权学习工具。外部工作区可以独立授权规划工具、学习工具和习惯摘要。
-- **桌面通知**：DSH 运行时，宿主会通过系统通知发送。Windows 使用通知区域，macOS 使用 `osascript`，Linux 可用 `notify-send`。显示仍受系统通知设置影响。
+- **桌面通知**：DSH 运行时，宿主会通过系统通知发送。Windows 使用系统横幅通知，macOS 使用 `osascript`，Linux 可用 `notify-send`。显示仍受系统通知设置影响。
 - **PDF**：扫描件需 OCR；Windows/Linux 需要 `pdftotext`。
 - macOS 27 的安装、系统通知和 PDFKit 回退仍待 Apple Silicon 实机验证。
 

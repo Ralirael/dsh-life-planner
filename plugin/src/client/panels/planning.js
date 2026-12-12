@@ -137,6 +137,7 @@ function Panel(props) {
     let alive = true;
     let attempt = 0;
     const tryLoad = () => {
+      if (!alive) return;
       reloadData().catch((err) => {
         if (!alive) return;
         setError(err.message);
@@ -154,6 +155,7 @@ function Panel(props) {
     let alive = true;
     let attempt = 0;
     const trySettings = () => {
+      if (!alive) return;
       api('settings')
         .then((data) => {
           if (!alive) return;

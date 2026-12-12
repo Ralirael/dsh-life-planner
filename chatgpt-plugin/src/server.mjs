@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { openPlannerHost } from './planner-host.mjs'
 import { desktopBackground } from './desktop-background.mjs'
+import { readPanelBatch } from './panel-reads.mjs'
 import { openConversationPermissions } from './conversation-permissions.mjs'
 import { isPlanningTool } from '../../plugin/src/host/planning-tool-names.mjs'
 
@@ -75,7 +76,8 @@ export function createDesktopServer({ request, html, tools, callTool, conversati
       return { content: [], _meta: { response: { ok: false, error: 'Unsupported planner route' } } }
     }
     try {
-      return { content: [], _meta: { response: await request(route, body) } }
+      const response = route === 'panel.read' ? await readPanelBatch(request, body) : await request(route, body)
+      return { content: [], _meta: { response } }
     } catch {
       return { content: [], _meta: { response: { ok: false, error: 'Local planner request failed' } } }
     }

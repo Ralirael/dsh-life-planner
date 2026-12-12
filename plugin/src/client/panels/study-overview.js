@@ -34,8 +34,8 @@ function StudyOverview(props) {
   const reload = () => props.onReload?.();
   React.useEffect(() => {
     let active = true;
-    const loadProgress = () => {
-      if (document.visibilityState === 'hidden') return;
+    const loadProgress = (initial = false) => {
+      if (initial !== true && document.visibilityState === 'hidden') return;
       api('study-tasks').then((rows) => {
         if (!active) return;
         setStudyTasks(Array.isArray(rows) ? rows : []);
@@ -44,7 +44,7 @@ function StudyOverview(props) {
         if (active) setProgressError(err.message);
       });
     };
-    loadProgress();
+    loadProgress(true);
     const timer = setInterval(loadProgress, 10000);
     document.addEventListener('visibilitychange', loadProgress);
     return () => {

@@ -7753,7 +7753,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.51`,
+      title: `${t('settings')} · v0.9.52`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -8093,6 +8093,7 @@ function Panel(props) {
     let alive = true;
     let attempt = 0;
     const tryLoad = () => {
+      if (!alive) return;
       reloadData().catch((err) => {
         if (!alive) return;
         setError(err.message);
@@ -8110,6 +8111,7 @@ function Panel(props) {
     let alive = true;
     let attempt = 0;
     const trySettings = () => {
+      if (!alive) return;
       api('settings')
         .then((data) => {
           if (!alive) return;
@@ -9257,8 +9259,8 @@ function StudyOverview(props) {
   const reload = () => props.onReload?.();
   React.useEffect(() => {
     let active = true;
-    const loadProgress = () => {
-      if (document.visibilityState === 'hidden') return;
+    const loadProgress = (initial = false) => {
+      if (initial !== true && document.visibilityState === 'hidden') return;
       api('study-tasks').then((rows) => {
         if (!active) return;
         setStudyTasks(Array.isArray(rows) ? rows : []);
@@ -9267,7 +9269,7 @@ function StudyOverview(props) {
         if (active) setProgressError(err.message);
       });
     };
-    loadProgress();
+    loadProgress(true);
     const timer = setInterval(loadProgress, 10000);
     document.addEventListener('visibilitychange', loadProgress);
     return () => {
@@ -10484,9 +10486,9 @@ function StudyPanel(props) {
   };
   const advice = { tip, status: adviceStatus, refresh: refreshAdvice };
   useVisibleRefresh(loadLearning, 30000, tab === 'today' || tab === 'plan', true);
-  useVisibleRefresh(loadShelf, 30000, tab === 'shelf' || tab === 'plan');
-  useVisibleRefresh(loadMistakes, 30000, tab === 'mistakes');
-  useVisibleRefresh(loadHabits, 60000, tab === 'habits');
+  useVisibleRefresh(loadShelf, 30000, tab === 'shelf' || tab === 'plan', true);
+  useVisibleRefresh(loadMistakes, 30000, tab === 'mistakes', true);
+  useVisibleRefresh(loadHabits, 60000, tab === 'habits', true);
   useVisibleRefresh(readAdvice, 30000, tab === 'today', true);
   const openShelf = (item) =>
     api('shelf.open', { id: item.id })
@@ -10549,7 +10551,7 @@ function StudyPanel(props) {
     error
       ? h('div', { className: 'lp-err', style: { padding: '8px 14px', margin: 0 } }, error)
       : null,
-    loading.learning && !data
+    tab === 'today' && loading.learning && !data
       ? h('div', { className: 'lp-empty' }, t('loading'))
       : tab === 'today'
         ? h(StudyOverview, { t, data, advice, onReload: () => { reloadLearning(); return readAdvice(); }, onOpenPlan: () => setTab('plan') })
