@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Life Planner",
+    "zh": "Life Planner · 规划与学习"
+  },
+  "plugins": [
+    {
+      "name": "@local/dsh-life-planner",
+      "author": "Ralirael",
+      "homepage": "https://github.com/Ralirael/dsh-life-planner",
+      "repository": {
+        "url": "https://github.com/Ralirael/dsh-life-planner"
+      },
+      "title": {
+        "en": "Life Planner",
+        "zh": "个人规划与学习"
+      },
+      "description": {
+        "en": "Calendar, tasks, study progress and study mode in one bundle. Disable the separate study preset first.",
+        "zh": "日历、工作树、看板、学习规划、书架、错题和习惯。已含学习模式，请勿同时启用独立学习预设。"
+      },
+      "keywords": [
+        "planner",
+        "study",
+        "calendar",
+        "任务",
+        "学习"
+      ],
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkxpZmUgcGxhbm5lciI+CiAgPHJlY3QgeD0iMS41IiB5PSIxLjUiIHdpZHRoPSIyMSIgaGVpZ2h0PSIyMSIgcng9IjUiIGZpbGw9IiMxZjZmOGIiLz4KICA8cGF0aCBkPSJNNi4yIDcuNGExLjIgMS4yIDAgMCAxIDEuMi0xLjJoMy4xbDEuMiAxLjVoNWExLjYgMS42IDAgMCAxIDEuNiAxLjZ2Ny4zYTEuNiAxLjYgMCAwIDEtMS42IDEuNkg3LjhhMS42IDEuNiAwIDAgMS0xLjYtMS42eiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWFmNmZhIiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik05LjQgMTIuNmwxLjcgMS43IDMuNC0zLjgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhmZDNlOCIgc3Ryb2tlLXdpZHRoPSIxLjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L3N2Zz4K",
+      "versions": [
+        {
+          "version": "0.9.52",
+          "publishTimestamp": 1797102932,
+          "engines": {
+            "dsh": ">=0.2.1-rc.4"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Ralirael/dsh-life-planner",
+            "commit": "b35292dc3ab9ed82a8584824ee707e80e7573a71"
+          }
+        }
+      ]
+    }
+  ]
+}
