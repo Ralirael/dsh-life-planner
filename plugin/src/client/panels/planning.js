@@ -179,11 +179,15 @@ function Panel(props) {
         const fresh = list.filter((note) => !seen.has(note.id));
         return fresh.length ? [...fresh, ...current].slice(0, 8) : current;
       });
-      api('notifications.ack', { ids: list.map((note) => note.id) }).catch(() => {});
     };
     background.listeners.add(onBatch);
-    pullReminders(t);
-    return () => background.listeners.delete(onBatch);
+    const whenVisible = () => { if (document.visibilityState !== 'hidden') pullReminders(t); };
+    whenVisible();
+    document.addEventListener('visibilitychange', whenVisible);
+    return () => {
+      background.listeners.delete(onBatch);
+      document.removeEventListener('visibilitychange', whenVisible);
+    };
   }, []);
 
   const run = React.useCallback(

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -11,15 +11,19 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { buildPortableClient } from '../../plugin/build-client.mjs'
 import { registerLocalInstallation } from '../../plugin/src/host/local-installations.mjs'
 import { openPlannerHost } from '../src/planner-host.mjs'
+import { desktopLabels } from '../src/locale.mjs'
 
 const testRoot = mkdtempSync(join(process.env.LIFE_PLANNER_TEST_ROOT || tmpdir(), 'life-planner-desktop-'))
 const install = (host, root, dshHome) => registerLocalInstallation({ host, root, dshHome })
 
-async function withDesktop(root, dshHome, body) {
+async function withDesktop(root, dshHome, body, { production = false } = {}) {
+  const env = { ...process.env, LIFE_PLANNER_LOCAL_ROOT: root, DSH_HOME: dshHome }
+  if (production) delete env.LIFE_PLANNER_DEV
+  else env.LIFE_PLANNER_DEV = '1'
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [fileURLToPath(new URL('../dist/server.mjs', import.meta.url))],
-    env: { ...process.env, LIFE_PLANNER_LOCAL_ROOT: root, DSH_HOME: dshHome, LIFE_PLANNER_DEV: '1' },
+    args: [process.env.LIFE_PLANNER_TEST_ENTRY || fileURLToPath(new URL('../dist/server.mjs', import.meta.url))],
+    env,
     stderr: 'inherit',
   })
   const client = new Client({ name: 'isolated-life-planner-check', version: '1.0.0' })
@@ -35,9 +39,36 @@ async function withDesktop(root, dshHome, body) {
   } finally { await client.close() }
 }
 
+function samplePdf() {
+  const stream = 'BT /F1 12 Tf 20 80 Td (Standalone PDF example) Tj ET\n'
+  const nodes = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 250 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let text = '%PDF-1.4\n'
+  const offsets = nodes.map((node, index) => {
+    const offset = text.length
+    text += `${index + 1} 0 obj\n${node}\nendobj\n`
+    return String(offset).padStart(10, '0') + ' 00000 n \n'
+  })
+  return text + `xref\n0 6\n${'0'.repeat(10)} 65535 f \n${offsets.join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${text.length}\n%%EOF\n`
+}
+
 try {
   const viewModule = await import(`data:text/javascript;base64,${Buffer.from(buildPortableClient()).toString('base64')}`)
   const views = viewModule.createPlannerPanels(React, { api: async () => null })
+  for (const locale of ['zh-CN', 'en-US']) {
+    const t = desktopLabels(views.localize, locale)
+    for (const key of ['habitTimingScope', 'studyCreateNeedsRestart', 'generalHint', 'notifyWindowsSent', 'notifyWindowsDisabled',
+      'notifyWindowsUnavailable', 'notifyWindowsUnregistered', 'notifyDenied', 'profileAdviceLocal', 'studyExternalShared']) {
+      assert.notEqual(t(key), key)
+      assert.doesNotMatch(t(key), /DSH|DeepSeek/, key)
+    }
+    assert.match(t('profileDsh'), /DSH/, 'a DSH-specific profile permission still identifies that host')
+  }
   for (const component of [views.Panel, views.StudyPanel]) {
     const output = renderToStaticMarkup(React.createElement(component, { t: views.localize('zh') }))
     assert.match(output, /class="lp-page/, 'both shared views can render with the standalone React runtime')
@@ -50,6 +81,11 @@ try {
   assert.equal(desktopFirst.status().shared, true)
   assert.equal(desktopFirst.claimBackground(), true)
   assert.equal(dshSecond.claimBackground(), false, 'the same store has one background worker')
+  const at = Date.now() + 50
+  assert.equal(desktopFirst.claimBackground(at, 'dsh'), false)
+  assert.equal(dshSecond.claimBackground(at, 'dsh'), true, 'DSH takes over when preferred')
+  assert.equal(desktopFirst.claimBackground(at + 5000, 'dsh'), false)
+  assert.equal(desktopFirst.claimBackground(at + 16000, 'dsh'), true, 'an absent preferred host cannot block the fallback')
   desktopFirst.close()
   assert.equal(dshSecond.claimBackground(), true, 'the remaining host can assume the lease')
   dshSecond.close()
@@ -122,6 +158,28 @@ try {
     const asset = await call('background?area=default')
     assert.equal(asset.type, 'image/webp')
     assert.ok(Buffer.from(asset.base64, 'base64').length > 0)
+    const builtIn = await call('background?area=default&offset=0')
+    assert.equal(builtIn.type, asset.type)
+    assert.equal(builtIn.size, Buffer.from(asset.base64, 'base64').length)
+    assert.ok(builtIn.base64.length < asset.base64.length)
+    const localImage = Buffer.alloc(2 * 1024 * 1024 + 19)
+    for (let index = 0; index < localImage.length; index++) localImage[index] = index % 251
+    const savedImage = await call('background.set', { area: 'planning', forPreset: true, dataUrl: `data:image/png;base64,${localImage.toString('base64')}` })
+    const route = savedImage.url.split('/').pop()
+    const assetName = new URL(savedImage.url, 'http://fixture').searchParams.get('asset')
+    assert.deepEqual(readFileSync(join(toolRoot, 'data', 'backgrounds', 'images', assetName)), localImage)
+    const chunks = []
+    for (let offset = 0; offset < localImage.length;) {
+      const part = await call(`${route}&offset=${offset}`)
+      assert.equal(part.offset, offset)
+      assert.equal(part.size, localImage.length)
+      assert.equal(part.type, 'image/png')
+      const chunk = Buffer.from(part.base64, 'base64')
+      assert.ok(chunk.length > 0 && part.base64.length < 64 * 1024)
+      chunks.push(chunk)
+      offset += chunk.length
+    }
+    assert.deepEqual(Buffer.concat(chunks), localImage)
     assert.equal((await call('local.status')).host, 'chatgpt')
     const background = await call('local.background')
     assert.equal(background.enabled, false)
@@ -134,6 +192,31 @@ try {
       const updated = await dsh.request('item.update', { id: created.id, title: '交叉编辑' })
       assert.equal(updated.ok, true)
       assert.ok((await call('snapshot')).items.some(({ title }) => title === '交叉编辑'), 'ChatGPT reads the DSH edit')
+      const notices = new DatabaseSync(join(toolRoot, 'data', 'data.db'))
+      try {
+        const insertNote = notices.prepare('INSERT INTO notifications(id,item_id,title,kind,created_at) VALUES (?,?,?,?,?)')
+        const id = 'fixture-notification'
+        insertNote.run(id, created.id, '任务提醒', 'long', new Date().toISOString())
+        assert.ok((await call('notifications')).some((note) => note.id === id && note.inAppPending))
+        assert.ok((await dsh.request('notifications')).data.some((note) => note.id === id && note.inAppPending))
+        const [fromDsh, fromDesktop] = await Promise.all([
+          dsh.request('notifications.ack', { ids: [id] }), call('notifications.ack', { ids: [id] }),
+        ])
+        assert.deepEqual([...fromDsh.data.claimed, ...fromDesktop.claimed], [id], 'one panel receives the reminder across both apps')
+        assert.equal((await call('notifications')).some((note) => note.id === id), false)
+        insertNote.run('queued-before-mute', created.id, '待处理提醒', 'long', new Date().toISOString())
+        await call('settings.save', { patch: { panelNotify: false, notificationHost: 'dsh' } })
+        assert.equal((await dsh.request('settings')).data.panelNotify, false)
+        assert.equal((await dsh.request('settings')).data.notificationHost, 'dsh')
+        assert.equal((await dsh.request('settings')).data.systemNotify, true)
+        assert.equal((await dsh.request('notifications')).data.length, 0)
+        await dsh.request('settings.save', { patch: { systemNotify: false, panelNotify: true } })
+        assert.equal((await call('settings')).systemNotify, false)
+        assert.equal((await call('settings')).panelNotify, true)
+        assert.equal((await call('notifications')).length, 0, 'unmuting a channel does not replay old reminders')
+        await call('settings.save', { patch: { systemNotify: true, notificationHost: 'auto' } })
+        assert.equal(notices.prepare('SELECT SUM(1-host_notified) AS pending FROM notifications').get().pending, 0)
+      } finally { notices.close() }
       const other = await call('item.add', { title: '并发任务' })
       const changes = await Promise.all([
         dsh.request('item.depends', { id: other.id, dependsOn: [created.id] }),
@@ -182,5 +265,63 @@ try {
       _meta: { 'openai/session': 'fixture-current-chat', 'openai/subject': 'fixture-user' } })
     assert.ok(!read.isError, 'chat permissions survive a server restart')
   })
+  const standalone = join(testRoot, 'standalone')
+  const absentDsh = join(testRoot, 'no-dsh-installation')
+  const metadata = { 'openai/session': 'standalone-lesson', 'openai/subject': 'standalone-account' }
+  await withDesktop(standalone, absentDsh, async (client, call) => {
+    assert.deepEqual(await call('local.status'), { host: 'chatgpt', conflict: false, peerDetected: false, shared: false })
+    assert.ok(!existsSync(absentDsh), 'standalone startup does not create or start DSH')
+    const model = async (name, args = {}, expectError = false) => {
+      const result = await client.callTool({ name, arguments: args, _meta: metadata })
+      assert.equal(Boolean(result.isError), expectError, `${name}: ${result.content[0]?.text}`)
+      return expectError ? null : JSON.parse(result.content[0].text)
+    }
+    const list = new Set((await client.listTools()).tools.map(({ name }) => name))
+    const coreSource = readFileSync(new URL('../../plugin/index.js', import.meta.url), 'utf8')
+    const coreStudyTools = [...coreSource.matchAll(/name: '(study_[a-z_]+)'/g)].map((entry) => entry[1])
+    assert.deepEqual(coreStudyTools.filter((name) => !list.has(name)),
+      ['study_group_status', 'study_group_create', 'study_group_today', 'study_group_course'])
+    for (const name of ['life_planner_study_groups', 'life_planner_create_study_group', 'life_planner_select_courses', 'life_planner_course_round']) {
+      assert.ok(list.has(name), `ChatGPT has a corresponding group tool: ${name}`)
+    }
+    await model('life_planner_register_conversation')
+    const [{ id }] = (await call('conversation.permissions')).chats
+    await call('conversation.permissions', { id, scope: 'study', enabled: true })
+    const task = await model('study_register_task', { title: '独立学习样例', dailyNew: 1, dailyReview: 0 })
+    const code = `
+      import { DatabaseSync } from 'node:sqlite';
+      const db = new DatabaseSync('learning/knowledge.db');
+      db.exec("CREATE TABLE cards(id TEXT PRIMARY KEY, front TEXT, back TEXT, extra TEXT, proficiency INTEGER, learned INTEGER, updated_at TEXT);");
+      db.prepare('INSERT INTO cards(id, front, back, extra, proficiency, learned) VALUES (?,?,?,?,?,?)').run('one','留存','保留','',4,0);
+      db.close();
+      console.log('fixture initialized');
+    `
+    await model('study_run_program', { taskId: task.id, code }, true)
+    await call('conversation.permissions', { id, scope: 'study-program', enabled: true })
+    const script = await model('study_run_program', { taskId: task.id, code })
+    assert.equal(script.exitCode, 0, script.stderr || script.error)
+    assert.match(script.stdout, /fixture initialized/)
+    const sourcePath = join(testRoot, 'example.txt')
+    writeFileSync(sourcePath, 'example text')
+    const shelf = await model('study_shelf_add', { kind: 'file', path: sourcePath, title: '独立书架样例' })
+    const material = await model('study_import_material', { taskId: task.id, shelfId: shelf.id })
+    assert.equal((await model('study_read_file', { taskId: task.id, relative: material.relative })).content, 'example text')
+    const pdfPath = join(testRoot, 'example.pdf')
+    writeFileSync(pdfPath, samplePdf())
+    const pdf = await model('study_shelf_add', { kind: 'file', path: pdfPath })
+    const pdfFile = await model('study_import_material', { taskId: task.id, shelfId: pdf.id })
+    if (process.env.LIFE_PLANNER_TEST_PDF === '1') {
+      const extracted = await model('study_pdf_text', { taskId: task.id, relative: pdfFile.relative, numbered: true, fromPage: 1, toPage: 1 })
+      assert.match(extracted.content, /Standalone PDF example/)
+    }
+    const question = (await model('study_next_questions', { taskId: task.id, count: 1 })).questions[0]
+    assert.equal(question.prompt, '留存')
+    await model('study_answer', { taskId: task.id, itemId: question.itemId, answerId: question.answerId, verdict: 'correct' })
+    assert.equal((await call('study-tasks')).find(({ id }) => id === task.id).doneToday, true)
+    const group = await model('life_planner_create_study_group', { title: '独立分组' })
+    assert.ok((await model('life_planner_study_groups')).some(({ id }) => id === group.id))
+    await call('conversation.permissions', { id, scope: 'study-program', enabled: false })
+    await model('study_run_program', { taskId: task.id, code: "console.log('revoked')" }, true)
+  }, { production: true })
   console.log('Desktop MCP panels, local storage, and isolated adoption tests passed.')
 } finally { rmSync(testRoot, { recursive: true, force: true }) }

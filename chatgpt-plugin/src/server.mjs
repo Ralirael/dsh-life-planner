@@ -17,8 +17,11 @@ const resource = (id) => `ui://life-planner/${id}.html`
 const readOnly = { readOnlyHint: true, openWorldHint: false }
 const PLANNING_READ = new Set(['planner_overview', 'planner_calendar', 'planner_get_plan'])
 const STUDY_TOOLS = {
-  study_task_list: true, study_progress: true, study_plan_today: true, study_shelf_list: true,
-  study_time_plan: true, study_profile_read: true, study_template: true,
+  study_overview: true, study_task_list: true, study_progress: true, study_plan_today: true, study_shelf_list: true,
+  study_time_plan: true, study_habits: true, study_profile_read: true, study_template: true, study_read_file: true,
+  study_pdf_text: false, study_import_material: false, study_shelf_add: false, study_shelf_delete: false,
+  study_add_subject: false, study_update_subject: false, study_add_topic: false, study_set_mastery: false, study_plan_done: false,
+  study_register_task: false, study_run_program: false,
   study_next_questions: false, study_answer: false, study_mistake_add: false, study_finish_today: false,
   study_set_summary: false, study_set_target: false, study_set_day_target: false, study_set_time_plan: false,
   study_record_sources: false, study_link_materials: false, study_attach_shelves: false, study_profile_update: false,
@@ -26,7 +29,7 @@ const STUDY_TOOLS = {
 const modelText = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] })
 
 export function createDesktopServer({ request, html, tools, callTool, conversationPermissions }) {
-  const server = new McpServer({ name: 'life-planner-desktop', version: '0.1.0' })
+  const server = new McpServer({ name: 'life-planner-desktop', version: LIFE_PLANNER_PLUGIN_VERSION })
   const requestForModel = async (method, body) => {
     const result = await request(method, body)
     if (!result.ok) throw new Error(result.error)
@@ -82,16 +85,38 @@ export function createDesktopServer({ request, html, tools, callTool, conversati
     const planning = isPlanningTool(name)
     if (!planning && !Object.hasOwn(STUDY_TOOLS, name)) continue
     const readOnlyHint = planning ? PLANNING_READ.has(name) : STUDY_TOOLS[name]
-    const scope = planning ? readOnlyHint ? 'planning-read' : 'planning-write' : name.startsWith('study_profile_') ? 'profile' : 'study'
+    const scope = planning ? readOnlyHint ? 'planning-read' : 'planning-write'
+      : name === 'study_run_program' ? 'study-program'
+        : name.startsWith('study_profile_') ? 'profile' : 'study'
+    const parameters = name === 'study_register_task' ? {
+      ...definition.parameters,
+      required: ['title'],
+      properties: { ...definition.parameters.properties,
+        workspacePath: { type: 'string', description: 'Optional existing workspace path. Omit to create a local study folder.' } },
+    } : definition.parameters
     registerScoped(name, scope, {
       description: 'Use only when the user is working in Life Planner. ' + definition.description,
-      inputSchema: z.fromJSONSchema(definition.parameters),
-      annotations: { readOnlyHint, destructiveHint: name === 'item_delete', openWorldHint: false },
-    }, async (args) => modelText(await callTool(name, args)))
+      inputSchema: z.fromJSONSchema(parameters),
+      annotations: { readOnlyHint, destructiveHint: ['item_delete', 'study_shelf_delete', 'study_run_program'].includes(name),
+        openWorldHint: name === 'study_run_program' },
+    }, async (args) => {
+      if (name === 'study_register_task' && !args.workspacePath) {
+        const total = Number.isInteger(args.dailyTarget) && args.dailyTarget > 0 ? args.dailyTarget : 15
+        const dailyNew = args.dailyNew ?? Math.floor(total / 3)
+        const dailyReview = args.dailyReview ?? total - Math.floor(total / 3)
+        return requestForModel('studytask.create', { title: args.title, template: args.template, grading: args.grading, dailyNew, dailyReview })
+      }
+      return modelText(await callTool(name, args))
+    })
   }
   registerScoped('life_planner_study_groups', 'study', {
     description: 'List task groups for a Life Planner study session and identify the courses to use.', annotations: readOnly,
   }, () => requestForModel('study-groups'))
+  registerScoped('life_planner_create_study_group', 'study', {
+    description: 'Create a task group after the learner asks. Omit root to create its local workspace automatically.',
+    inputSchema: { title: z.string().trim().min(1).max(160), root: z.string().optional() },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, (args) => requestForModel('study-group.create', args))
   registerScoped('life_planner_select_courses', 'study', {
     description: 'Save the learner’s confirmed courses for the current study day in the selected group.',
     inputSchema: { id: z.string(), taskIds: z.array(z.string()).max(100) },

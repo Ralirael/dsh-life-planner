@@ -253,6 +253,8 @@ function SettingsModal(props) {
       longTermReminderHours: Number(form.longTermReminderHours ?? 12),
       maxRemindersPerWindow: Number(form.maxRemindersPerWindow ?? 6),
       systemNotify: form.systemNotify !== false,
+      panelNotify: form.panelNotify !== false,
+      notificationHost: form.notificationHost || 'auto',
       taskTypes: types,
       tags,
       colorOverrides,
@@ -328,6 +330,7 @@ function SettingsModal(props) {
         return;
       }
       if (!result.sent) {
+        if (!browserNotificationsAllowed) { setFeedback(t('notifyNativeUnavailable')); return; }
         if (typeof Notification === 'undefined') { report('unsupported'); return; }
         if (Notification.permission !== 'granted') { report(Notification.permission); return; }
         new Notification(title, { body: message });
@@ -751,15 +754,22 @@ function SettingsModal(props) {
       { className: 'lp-settings-sections' },
       group('sectionNotify',
         switchRow('fSystemNotify', 'fSystemNotifyHint', form.systemNotify !== false, (next) => set('systemNotify', next)),
+        h('label', { className: 'lp-field' },
+          h('span', null, t('fNotificationHost')),
+          h('select', { className: 'lp-select', value: form.notificationHost || 'auto',
+            onChange: (event) => set('notificationHost', event.target.value) },
+          ['auto', 'dsh', 'chatgpt'].map((host) => h('option', { key: host, value: host }, t('notifyHost_' + host)))),
+          h('span', { className: 'lp-meta' }, t('fNotificationHostHint'))),
+        switchRow('fPanelNotify', 'fPanelNotifyHint', form.panelNotify !== false, (next) => set('panelNotify', next)),
         h(
           'div',
           { className: 'lp-toolbar', style: { marginTop: 6 } },
           h('button', { className: 'lp-btn-ghost', type: 'button', onClick: testNotify,
             disabled: testingNotification, 'aria-busy': testingNotification }, t('notifyTest')),
-          permission === 'granted'
+          !browserNotificationsAllowed || permission === 'granted'
             ? null
             : h('button', { className: 'lp-btn-ghost', type: 'button', onClick: askPermission }, t('enableNotify')),
-          h('span', { className: 'lp-settings-status' }, t('notifyState').replace('{s}', t('notifyPermission_' + permission))),
+          browserNotificationsAllowed && h('span', { className: 'lp-settings-status' }, t('notifyState').replace('{s}', t('notifyPermission_' + permission))),
         ),
         feedback ? h('div', { className: 'lp-meta lp-feedback', role: 'status' }, feedback) : null,
       ),

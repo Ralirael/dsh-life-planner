@@ -12,7 +12,7 @@ const script = fileURLToPath(import.meta.url)
 const hostCourseRoot = basename(script) === 'study-workspace-agent.mjs' ? process.env.LP_STUDY_COURSE_ROOT : undefined
 const root = realpathSync(hostCourseRoot || join(dirname(script), '..'))
 const settings = readWorkspaceSettings(root)
-if (!settings?.active) throw new Error('This workspace is disconnected. Reconnect it in DSH before studying.')
+if (!settings?.active) throw new Error('This workspace is disconnected. Reconnect it in Life Planner before studying.')
 const [command = 'status', first, second] = process.argv.slice(2)
 const now = new Date()
 const at = now.toISOString()
@@ -37,7 +37,7 @@ function checkHostAccess() {
         group.tasks.some((task) => task.workspaceId === settings.id && task.folder === basename(root) && !task.missing)) return false
   }
   if (fromHost) return true
-  throw new Error('This course is available through the DSH parent study conversation only, unless its parent folder is shared.')
+  throw new Error('This course is available through the Life Planner parent study conversation only, unless its parent folder is shared.')
 }
 checkHostAccess()
 if (['habits', 'tools', 'call', 'result'].includes(command)) {
@@ -252,7 +252,7 @@ function isScheduledForLater() {
 }
 
 function nextRound(count, itemIds, mix = {}) {
-  if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before asking questions.')
+  if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in Life Planner before asking questions.')
   const existing = db.prepare('SELECT id,questions FROM lp_external_rounds WHERE workspace_id=? AND finished=0').get(settings.id)
   if (existing) {
     const answered = new Set(db.prepare('SELECT item_id FROM lp_external_round_answers WHERE round_id=?').all(existing.id).map((row) => row.item_id))
@@ -306,7 +306,7 @@ function recordAnswers(roundId, input) {
     if (!['correct', 'incorrect', 'partial'].includes(verdict)) throw new Error('Unknown grading verdict')
     if (!writeAnswer.run(roundId, id).changes) continue
     if (round.finished) throw new Error('Round closed before this item was answered')
-    if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before grading.')
+    if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in Life Planner before grading.')
     const score = scoreKnowledgeAnswer(db, question.itemId, verdict, settings.grading, now)
     const detail = { itemId: id, isNew: score.isNew, correct: score.correct, mastered: score.mastered }
     if (score.correct !== true && !score.mastered) {
@@ -407,7 +407,7 @@ const actions = {
   answer: () => recordAnswers(first, readInput(second)),
   'end-round': () => endRound(first),
   finish: () => {
-    if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in DSH before finishing today.')
+    if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in Life Planner before finishing today.')
     journal('finish', {})
     return { day: today, queued: true }
   },

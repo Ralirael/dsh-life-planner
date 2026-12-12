@@ -17,20 +17,22 @@ await Promise.all([
 const host = await readFile(join(shared, 'index.js'), 'utf8')
 await writeFile(join(planner, 'index.js'), host.replace("from '@deepseek-ai/schemastery'", "from './dependencies.mjs'"))
 
+const { version } = JSON.parse(await readFile(join(here, 'plugin.json'), 'utf8'))
+const versionDefine = { LIFE_PLANNER_PLUGIN_VERSION: JSON.stringify(version) }
 const options = { bundle: true, minify: true, absWorkingDir: here }
 const [, , browser] = await Promise.all([
   build({ ...options, platform: 'node', target: 'node22', format: 'cjs', entryPoints: ['src/main.mjs'], outfile: join(dist, 'server.cjs'),
-    define: { 'import.meta.url': '__plannerEntryUrl' },
+    define: { ...versionDefine, 'import.meta.url': '__plannerEntryUrl' },
     banner: { js: 'const __plannerEntryUrl = require("node:url").pathToFileURL(__filename).href;' },
   }),
   build({ ...options, platform: 'node', target: 'node22', format: 'esm', outfile: join(planner, 'dependencies.mjs'),
     stdin: { contents: "export { default } from '@deepseek-ai/schemastery'", resolveDir: here },
   }),
   build({ ...options, platform: 'browser', target: 'es2022', format: 'esm', write: false, entryPoints: ['src/view.js'],
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: { ...versionDefine, 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'life-planner-shared-panels', setup(build) {
       build.onResolve({ filter: /^life-planner-panels$/ }, () => ({ path: 'panels', namespace: 'life-planner' }))
-      build.onLoad({ filter: /.*/, namespace: 'life-planner' }, () => ({ contents: buildPortableClient(), loader: 'js' }))
+      build.onLoad({ filter: /.*/, namespace: 'life-planner' }, () => ({ contents: buildPortableClient(version), loader: 'js' }))
     } }],
   }),
 ])

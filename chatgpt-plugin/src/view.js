@@ -2,9 +2,10 @@ import { App } from '@modelcontextprotocol/ext-apps'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPlannerPanels } from 'life-planner-panels'
+import { desktopLabels } from './locale.mjs'
 
 const root = document.getElementById('root')
-const app = new App({ name: 'Life Planner', version: '0.1.0' })
+const app = new App({ name: 'Life Planner', version: LIFE_PLANNER_PLUGIN_VERSION })
 const pending = new Map()
 
 async function request(route, body) {
@@ -28,8 +29,33 @@ async function loadPlannerImage(url) {
   if (parsed.origin !== 'http://planner.internal' || parsed.pathname !== '/life-planner/api/background') {
     throw new Error('图片必须由本机插件提供')
   }
-  const { base64, type } = await api('background' + parsed.search)
-  return new Blob([Uint8Array.from(atob(base64), (byte) => byte.charCodeAt(0))], { type })
+  const readChunk = (offset) => api(`background${parsed.search}&offset=${offset}`)
+  const first = await readChunk(0)
+  // Full chunks contain a multiple of three bytes, so their base64 strings
+  // concatenate without intermediate padding or a second FileReader pass.
+  const validLength = (data) => typeof data === 'string' && /^[a-zA-Z0-9+/]+={0,2}$/.test(data) &&
+    data.length % 4 === 0 ? data.length / 4 * 3 - (data.endsWith('==') ? 2 : Number(data.endsWith('='))) : 0
+  const chunkSize = validLength(first.base64)
+  if (!chunkSize || first.offset !== 0 || !Number.isSafeInteger(first.size) || first.size < chunkSize ||
+    (first.size > chunkSize && chunkSize % 3) || !/^image\/(png|jpeg|gif|webp)$/.test(first.type)) {
+    throw new Error('本机背景图片数据不完整')
+  }
+  const chunks = [first.base64]
+  for (let start = chunkSize; start < first.size; start += 6 * chunkSize) {
+    const count = Math.min(6, Math.ceil((first.size - start) / chunkSize))
+    const batch = Array.from({ length: count }, (_, index) => {
+      const offset = start + index * chunkSize
+      return readChunk(offset).then((part) => {
+        if (part.offset !== offset || part.size !== first.size || part.type !== first.type ||
+            validLength(part.base64) !== Math.min(chunkSize, first.size - offset)) {
+          throw new Error('本机背景图片数据不完整')
+        }
+        return part.base64
+      })
+    })
+    chunks.push(...await Promise.all(batch))
+  }
+  return { size: first.size, dataUrl: `data:${first.type};base64,${chunks.join('')}` }
 }
 
 function applyTheme(context) {
@@ -55,14 +81,17 @@ function trackPanelTime(ui) {
     } finally { sending = false }
     if (!stopped && !retry && spans.length) send()
   }
-  const stop = ui.watchStudyActivity('desktop-study-panel', () => root.querySelector('.lp-page'), (from, to) => {
+  const stop = ui.watchStudyActivity('desktop-study-panel', () => root.querySelector('.lp-study'), (from, to) => {
     spans.push({ from, to }); send()
   })
-  window.addEventListener('pagehide', () => {
+  function dispose() {
     stop()
     stopped = true
     clearTimeout(retry)
-  }, { once: true })
+    window.removeEventListener('pagehide', dispose)
+  }
+  window.addEventListener('pagehide', dispose, { once: true })
+  return dispose
 }
 
 function confirmPlanner(message, t) {
@@ -89,6 +118,31 @@ function confirmPlanner(message, t) {
   })
 }
 
+function DesktopPanels({ ui, t, initialPanel }) {
+  const [panel, setPanel] = React.useState(initialPanel === 'study' ? 'study' : 'planning')
+  React.useEffect(() => {
+    if (panel === 'study') return trackPanelTime(ui)
+    const reminderTicker = ui.startBackgroundReminders(t)
+    return () => clearInterval(reminderTicker)
+  }, [panel, t, ui])
+
+  const isStudy = panel === 'study'
+  const content = React.createElement(isStudy ? ui.StudyPanel : ui.Panel, {
+    t, conversationPermissions: !isStudy, initialTab: initialPanel === 'permissions' ? 'permissions' : 'calendar',
+  })
+  if (initialPanel === 'permissions') return content
+
+  return React.createElement('div', { className: 'planner-desktop' },
+    React.createElement('nav', { className: 'planner-desktop-nav', 'aria-label': 'Life Planner' },
+      [['planning', t('navLabel')], ['study', t('studyNav')]].map(([id, label]) =>
+        React.createElement('button', {
+          key: id, type: 'button', 'aria-pressed': id === panel, onClick: () => setPanel(id),
+        }, label)),
+    ),
+    React.createElement('div', { className: 'planner-desktop-content' }, content),
+  )
+}
+
 app.onhostcontextchanged = applyTheme
 try {
   await app.connect()
@@ -96,18 +150,11 @@ try {
   applyTheme(context)
   const ui = createPlannerPanels(React, { api, loadPlannerImage, confirmPlanner })
   const language = context?.locale || navigator.language
-  const t = ui.localize(language.startsWith('en') ? 'en' : 'zh')
+  const t = desktopLabels(ui.localize, language)
   ui.applySkin(ui.currentSkin())
   ui.initializePlannerAppearance()
   window.addEventListener('pagehide', ui.watchSharedAppearance(), { once: true })
-  const isStudy = root.dataset.panel === 'study'
-  if (!isStudy) {
-    const reminderTicker = ui.startBackgroundReminders(t)
-    window.addEventListener('pagehide', () => clearInterval(reminderTicker), { once: true })
-  } else trackPanelTime(ui)
-  createRoot(root).render(React.createElement(isStudy ? ui.StudyPanel : ui.Panel, {
-    t, conversationPermissions: !isStudy, initialTab: root.dataset.panel === 'permissions' ? 'permissions' : 'calendar',
-  }))
+  createRoot(root).render(React.createElement(DesktopPanels, { ui, t, initialPanel: root.dataset.panel }))
 } catch {
   root.textContent = '无法连接本机 Life Planner。请确认本地插件已启用，再重新打开面板。'
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "life-planner-desktop",
-  "version": "0.1.0",
-  "description": "Local planning and study panels with shared DSH Life Planner data.",
+  "version": "0.1.5",
+  "description": "Local planning and study panels for ChatGPT. Works independently or with Life Planner for DSH on the same computer.",
   "license": "MIT",
   "extensions": {
     "com.openai": {

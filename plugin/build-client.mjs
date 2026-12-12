@@ -71,26 +71,29 @@ for (const name of modules) {
     declared.set(symbol, name)
   }
 }
-function includeModules(source, selected) {
+function includeModules(source, selected, displayVersion = version) {
   const out = source.replace(/\/\*__INCLUDES__\*\//, () => selected
     .map((name) => `// ---- ${name} ----\n${readFileSync(join(srcDir, name), 'utf8').trimEnd()}\n`)
     .join('\n'))
   if (out === source) throw new Error('Client entry is missing the /*__INCLUDES__*/ marker')
   if (!out.includes('__PLUGIN_VERSION__')) throw new Error('Version placeholder is missing from the client sources')
-  return out.replaceAll('__PLUGIN_VERSION__', version)
+  return out.replaceAll('__PLUGIN_VERSION__', displayVersion)
 }
 
-export function buildPortableClient() {
+export function buildPortableClient(displayVersion) {
   const source = `
 export function createPlannerPanels(React, { api, loadPlannerImage, confirmPlanner }) {
   const h = React.createElement;
+  // Inline images are supported by the MCP App frame's image policy.
+  const createPlannerBackgroundUrl = readImageData;
+  const browserNotificationsAllowed = false;
 /*__INCLUDES__*/
   const localize = (language) => (key) => (DICTS[language] || DICTS.zh)[key] || DICTS.zh[key] || key;
   return { Panel, StudyPanel, applySkin, currentSkin, initializePlannerAppearance, startBackgroundReminders,
     watchStudyActivity, watchSharedAppearance, localize };
 }
 `
-  return includeModules(source, modules.filter((name) => name !== 'api.js' && name !== 'app.js'))
+  return includeModules(source, modules.filter((name) => name !== 'api.js' && name !== 'app.js'), displayVersion)
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

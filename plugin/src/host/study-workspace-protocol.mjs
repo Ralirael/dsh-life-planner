@@ -99,8 +99,8 @@ export function studyDayInZone(date, zone) {
 }
 
 export function requireHabitSummary(settings, today) {
-  if (!settings.habits) throw new Error('Habit summary is not shared with this workspace. Enable it for this workspace in DSH.')
-  if (settings.habits.day !== today) throw new Error('Open DSH and sync this workspace to refresh the habit summary.')
+  if (!settings.habits) throw new Error('Habit summary is not shared with this workspace. Enable it for this workspace in Life Planner.')
+  if (settings.habits.day !== today) throw new Error('Open Life Planner and sync this workspace to refresh the habit summary.')
   return settings.habits
 }
 

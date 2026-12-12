@@ -3,6 +3,7 @@
 // when its response is lost, so a new write requires an explicit user action.
 const API_TIMEOUT_MS = 15000;
 const API_INFLIGHT = new Map();
+const browserNotificationsAllowed = true;
 
 function confirmPlanner(message) {
   return typeof window === 'undefined' || window.confirm(message);
@@ -15,6 +16,10 @@ async function loadPlannerImage(url) {
   const response = await fetch(source);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.blob();
+}
+
+function createPlannerBackgroundUrl(blob) {
+  return URL.createObjectURL(blob);
 }
 
 function api(method, body, { fresh = false, timeout = API_TIMEOUT_MS, retries = 2 } = {}) {

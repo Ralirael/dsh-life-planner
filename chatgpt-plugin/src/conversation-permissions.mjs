@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-export const CONVERSATION_SCOPES = ['planning-read', 'planning-write', 'study', 'profile', 'advice', 'study-time']
+export const CONVERSATION_SCOPES = ['planning-read', 'planning-write', 'study', 'study-program', 'profile', 'advice', 'study-time']
 
 export function openConversationPermissions(root = process.env.LIFE_PLANNER_LOCAL_ROOT || join(homedir(), '.life-planner-local')) {
   mkdirSync(root, { recursive: true, mode: 0o700 })

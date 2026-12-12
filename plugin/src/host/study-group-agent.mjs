@@ -22,7 +22,7 @@ if (action === 'status') {
 } else if (['tools', 'call', 'result'].includes(action)) {
   console.log(JSON.stringify(await studyToolClient(root, group, action, args)))
 } else if (action === 'today') {
-  if (day !== group.day) throw new Error('Open DSH to refresh the group for the new study day.')
+  if (day !== group.day) throw new Error('Open Life Planner to refresh the group for the new study day.')
   const filename = relative(root, resolve(root, args[0] || ''))
   const inRoot = filename && !isAbsolute(filename) && filename !== '..' && !filename.startsWith('..' + sep)
   const input = args[0] === '-' ? 0 : inRoot ? entry(root, filename.split(sep), 'file', 64 * 1024) : null

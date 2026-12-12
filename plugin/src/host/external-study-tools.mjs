@@ -80,10 +80,10 @@ export function createExternalStudyTools(store, definitions, permission) {
     study_record_sources: 'Pass holder and entries of {table,itemId,shelfId,file,pdfPage,bookPage,section}.',
     study_task_list: 'List this workspace’s task or this parent workspace’s courses.',
     study_register_task: 'Return the task registered for this folder, or update its title, grading and default goals.',
-    study_group_create: 'Return the group already registered for this folder. A learner registers a new parent folder in DSH.',
+    study_group_create: 'Return the group already registered for this folder. A learner registers a new parent folder in Life Planner.',
     study_group_course: 'Pass a course taskId, operation and its arguments. The course’s usual lease applies.',
     study_habits: 'Return the 14-day habit summary if separately authorized for this workspace.',
-    study_run_program: 'Use the local run <file.mjs> command from the course workspace. From a parent use course <taskId> run <file.mjs>. The DSH host does not execute external script source.',
+    study_run_program: 'Use the local run <file.mjs> command from the course workspace. From a parent use course <taskId> run <file.mjs>. The Life Planner host does not execute external script source.',
     study_mistake_list: 'Return mistakes for the selected shared course.',
     study_report_activity: 'Record measured foreground activity for the previous 24 hours. Pass taskId and spans of {from,to} in epoch milliseconds, at most 2 hours per span and 32 spans per request. Read each result status. Never estimate spans from chat timestamps.',
   }
@@ -120,13 +120,13 @@ export function createExternalStudyTools(store, definitions, permission) {
       return { tools: [...(scopes.has('tools') ? catalog : []), ...(scopes.has('planning') ? planningCatalog : []), ...profileTools] }
     }
     if (PROFILE_TOOLS.includes(name)) {
-      if (scope !== 'profile') throw new Error('Enable the corresponding profile permission in DSH first.')
+      if (scope !== 'profile') throw new Error('Enable the corresponding profile permission in Life Planner first.')
       if (name === 'study_profile_read') return store.studyProfile.readFor('external', access?.read || [])
       if (!access?.submit.includes(args.kind)) throw new Error('Profile submissions are not authorized for this category.')
       return store.studyProfile.propose(args, folder, requestId)
     }
     if (isPlanningTool(name)) {
-      if (scope !== 'planning') throw new Error('Authorize planning tools for this workspace in DSH first.')
+      if (scope !== 'planning') throw new Error('Authorize planning tools for this workspace in Life Planner first.')
       return definitionsByName.get(name).execute(args)
     }
     if (scope !== 'tools') throw new Error('This operation is outside the planning authorization.')
@@ -167,7 +167,7 @@ export function createExternalStudyTools(store, definitions, permission) {
     if (name === 'study_task_list') return { tasks: allowedTasks.map(publicTask) }
     if (name === 'study_group_status') return { group: publicGroup(group) }
     if (name === 'study_group_create') {
-      if (!group) throw new Error('This folder already belongs to a study task. Register the parent folder in DSH.')
+      if (!group) throw new Error('This folder already belongs to a study task. Register the parent folder in Life Planner.')
       return { group: publicGroup(group) }
     }
     if (name === 'study_group_today') {
@@ -195,7 +195,7 @@ export function createExternalStudyTools(store, definitions, permission) {
     switch (name) {
       case 'study_register_task':
         if (args.workspacePath && relative(root, resolve(folder.path, args.workspacePath))) {
-          throw new Error('Change the registered workspace in DSH.')
+          throw new Error('Change the registered workspace in Life Planner.')
         }
         result = store.updateSharedStudyRegistration(task, args)
         break

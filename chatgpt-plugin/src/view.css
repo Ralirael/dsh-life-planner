@@ -16,20 +16,27 @@ html, body, #root { height: 100%; min-height: 0; margin: 0; }
 }
 :root[data-color-scheme="dark"] {
   color-scheme: dark;
-  --dsw-alias-bg-base: #1b201e;
-  --dsw-alias-bg-layer-1: #252b28;
-  --dsw-alias-bg-layer-2: #313a35;
-  --dsw-alias-border-l1: #414a44;
-  --dsw-alias-border-l2: #515b55;
-  --dsw-alias-brand-primary: #98d7bd;
-  --dsw-alias-label-primary: #f3f2ed;
-  --dsw-alias-label-secondary: #bfcbc4;
-  --dsw-alias-state-error-primary: #ff989a;
-  --dsw-alias-state-idle-primary: #a1aea6;
-  --dsw-alias-state-success-primary: #97d6b2;
-  --dsw-alias-state-warn-primary: #efc288;
+  --dsw-alias-bg-base: #151517;
+  --dsw-alias-bg-layer-1: #232324;
+  --dsw-alias-bg-layer-2: #2c2c2e;
+  --dsw-alias-border-l1: #ffffff0f;
+  --dsw-alias-border-l2: #ffffff1f;
+  --dsw-alias-brand-primary: #f9fafb;
+  --dsw-alias-label-primary: #f9fafb;
+  --dsw-alias-label-secondary: #cfd3d6;
+  --dsw-alias-state-error-primary: #f25a5a;
+  --dsw-alias-state-idle-primary: #545557;
+  --dsw-alias-state-success-primary: #22c55e;
+  --dsw-alias-state-warn-primary: #f59e0b;
 }
 body { font: 15px system-ui, sans-serif; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
+.planner-desktop { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.planner-desktop-content { min-width: 0; min-height: 0; }
+.planner-desktop-nav { display: flex; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); }
+.planner-desktop-nav button { padding: 5px 12px; border: 1px solid transparent; border-radius: 6px; color: var(--dsw-alias-label-secondary); background: transparent; font: inherit; cursor: pointer; }
+.planner-desktop-nav button:hover, .planner-desktop-nav button[aria-pressed="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); }
+.planner-desktop-nav button[aria-pressed="true"] { border-color: var(--dsw-alias-border-l2); font-weight: 600; }
+.planner-desktop-nav button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .planner-confirm { width: min(28rem, 85%); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; color: inherit; background: var(--dsw-alias-bg-base); }
 .planner-confirm::backdrop { background: rgb(0 0 0 / 40%); }
 .planner-confirm p { margin: 0 0 1rem; white-space: pre-wrap; }

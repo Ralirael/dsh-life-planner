@@ -122,8 +122,17 @@ export function registerLocalInstallation({
         const peersDisagree = Boolean(peer && peer.data_dir !== data.dataDir)
         return { host, conflict: conflict || peersDisagree, peerDetected, shared: peerDetected && !conflict && !peersDisagree }
       },
-      claimBackground(now = Date.now()) {
+      claimBackground(now = Date.now(), preferred = 'auto') {
         updateSeen.run(now, host, profile)
+        // Yield only to a live peer using the same store. An installed but
+        // offline app (or a different profile) must never block reminders.
+        if (preferred !== 'auto' && preferred !== host) {
+          const peer = findPeer.get(host)
+          if (peer?.host === preferred && peer.data_dir === data.dataDir && peer.last_seen > now - 15000 && peer.last_seen <= now) {
+            releaseBackground.run(data.dataDir, owner)
+            return false
+          }
+        }
         return takeBackground.run(data.dataDir, owner, now + 15000, now).changes > 0
       },
       close() {

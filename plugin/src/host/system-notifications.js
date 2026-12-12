@@ -28,7 +28,7 @@ const SEND_TOAST = [
   '[void]$texts.Item(0).AppendChild($xml.CreateTextNode([string]$message.title))',
   '[void]$texts.Item(1).AppendChild($xml.CreateTextNode([string]$message.body))',
   '$toast = $toastType::new($xml)',
-  '$toast.Tag = "lp" + [guid]::NewGuid().ToString("N").Substring(0,12)',
+  '$toast.Tag = if ($message.tag) { [string]$message.tag } else { "lp" + [guid]::NewGuid().ToString("N").Substring(0,12) }',
   '$toast.Group = "life-planner"',
   '$notifier.Show($toast)',
   '[Console]::Write("sent")',
@@ -37,7 +37,7 @@ const SEND_TOAST = [
 const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
   Buffer.from(SEND_TOAST, 'utf16le').toString('base64')]
 
-export function sendWindowsToast(title, body, start = spawn, app = 'dsh') {
+export function sendWindowsToast(title, body, start = spawn, app = 'dsh', tag) {
   const scrub = (text) => String(text ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
   const root = process.env.SystemRoot || process.env.WINDIR
   const shell = root ? join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe'
@@ -47,7 +47,7 @@ export function sendWindowsToast(title, body, start = spawn, app = 'dsh') {
     try {
       child = start(shell, args, {
         stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10000,
-        env: { ...process.env, LP_NOTIFY_APP: app, LP_NOTIFICATION: JSON.stringify({ title: scrub(title), body: scrub(body) }) },
+        env: { ...process.env, LP_NOTIFY_APP: app, LP_NOTIFICATION: JSON.stringify({ title: scrub(title), body: scrub(body), tag }) },
       })
     } catch {
       resolve(failed)
