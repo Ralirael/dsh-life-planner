@@ -1,0 +1,63 @@
+name: DSH plugin market
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: dsh-plugin-market
+  cancel-in-progress: false
+
+permissions: {}
+jobs:
+  index:
+    if: github.repository == 'Ralirael/dsh-life-planner' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build the latest stable DSH bundle and validate the index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/market"
+          mkdir -p "$out"
+          npm install --prefix "$out" --ignore-scripts --legacy-peer-deps --no-audit --no-fund @deepseek-ai/dsh-plugin-market-index@0.2.1-alpha.4 yaml@2.8.2
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -r .tag_name <<<"$release")
+          published=$(jq -r .published_at <<<"$release")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "refs/tags/$tag" HEAD
+          previous=$(git rev-parse --verify refs/remotes/origin/dsh-market)
+          node tools/dsh-market.mjs "$tag" "$published" "$out" "$previous"
+          node plugin/test/tools/privacy-scan.mjs "$out/bundle"
+          node plugin/test/tools/privacy-scan.mjs "$out/site"
+          node --check "$out/bundle/index.js"
+          node --check "$out/bundle/client.js"
+          next=$(cat "$out/head")
+          if [[ "$previous" != "$next" ]]; then
+            git push origin "$next:refs/heads/dsh-market"
+          fi
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/market/site
+  deploy:
+    needs: index
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4

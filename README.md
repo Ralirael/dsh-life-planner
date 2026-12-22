@@ -34,11 +34,27 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 
 ---
 
+<a id="dsh-market"></a>
+## 从 DSH 插件市场安装
+
+1. 在 DSH「插件 → 实验性插件」中开启「自定义插件索引」。
+2. 在「发现 → 添加索引源」粘贴下面的地址。
+
+   ```text
+   https://ralirael.github.io/dsh-life-planner/index.json
+   ```
+
+3. 搜索「个人规划与学习」，确认来源为 `Ralirael/dsh-life-planner`，安装后重启 DSH。检查侧栏的「规划」「学习」和新会话的「学习模式」预设。
+
+这是项目维护的自定义索引。市场版已包含学习预设，只安装一次。更新时在「发现」刷新索引并选择兼容版本。Pages 无法访问时，可改用[同一索引的 GitHub 原始地址](https://raw.githubusercontent.com/Ralirael/dsh-life-planner/dsh-market/index.json)。
+
+**已通过 ZIP 或本地目录安装的用户**可以继续使用原渠道。若要切换，先按[备份说明](docs/安装与排查.md#备份和恢复)备份数据，停用旧的独立学习预设和主插件，移除旧安装登记后再安装市场版。保留数据目录与学习工作区，避免重复注册。ChatGPT Desktop 继续使用独立安装包。
+
 ## 选择安装包
 
 [下载发布版](https://github.com/Ralirael/dsh-life-planner/releases/latest)。ChatGPT Desktop 请选择 `chatgpt-life-planner-0.1.6.zip`，按照[独立安装说明](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)操作。以下步骤适用于 `dsh-life-planner-0.9.52.zip`。
 
-### DSH 安装前必读，两个 bundle 都要装
+### DSH ZIP 安装需要两个 bundle
 
 | 目录 | 包名 | 提供什么 | 只装它会出现什么 |
 |---|---|---|---|
