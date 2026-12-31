@@ -4,7 +4,7 @@ DSH Desktop 的**任务计划 + 学习模式**插件：任务树、日历、看�
 
 同仓库还维护 [ChatGPT Desktop 本地版](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)。两个宿主共用面板源码和本机业务逻辑，安装包分别构建。本机安装和跨宿主测试见 [双宿主开发与打包](docs/双宿主开发.md)。
 
-当前版本 **0.9.52**，要求 **DSH ≥ 0.2.1-rc.4**。运行时 Node 22 系列需 **22.16.0** 或更新版本，其他版本需 **23.8.0** 或更新版本。
+当前版本 **0.9.53**，要求 **DSH ≥ 0.2.1-rc.4**。运行时 Node 22 系列需 **22.16.0** 或更新版本，其他版本需 **23.8.0** 或更新版本。
 Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架去重、无边框窗口拖动、日历折叠均已内置。
 
 界面自带一张随包分发的默认背景图（`plugin/assets/default-background.webp`，1920×1080 webp），装好即有背景。
@@ -52,7 +52,7 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 
 ## 选择安装包
 
-[下载发布版](https://github.com/Ralirael/dsh-life-planner/releases/latest)。ChatGPT Desktop 请选择 `chatgpt-life-planner-0.1.6.zip`，按照[独立安装说明](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)操作。以下步骤适用于 `dsh-life-planner-0.9.52.zip`。
+[下载发布版](https://github.com/Ralirael/dsh-life-planner/releases/latest)。ChatGPT Desktop 请选择 `chatgpt-life-planner-0.1.7.zip`，按照[独立安装说明](https://github.com/Ralirael/dsh-life-planner/blob/main/chatgpt-plugin/README.md)操作。以下步骤适用于 `dsh-life-planner-0.9.53.zip`。
 
 ### DSH ZIP 安装需要两个 bundle
 
@@ -98,7 +98,7 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
 2. 已**重启** DSH。
 3. **新建会话**：预设下拉里有「学习模式」。
 4. 选中「学习模式」发一句话：工具里出现 `study_task_list` / `study_next_questions`。
-5. 设置弹窗标题版本为 **v0.9.52**。
+5. 设置弹窗标题版本为 **v0.9.53**。
 
 ---
 
@@ -121,11 +121,13 @@ Windows 与 macOS 使用同一份发行包。macOS 通知、PDF 取文、书架�
   - **题库 `bank`**（原 `outline-bank`）：知识树 + 题目库，题目按覆盖的知识点分类，答题同时推进知识点。
   - 另有 `custom`；旧模板 id 自动归一。
 - **新学 / 复习分离**：每日目标分两段，两段都达标才算完成；新内容取未学过的条目，复习按熟练度从弱到强。
+- **判题与交接**：通用设置可选宽松、中等、严格或自定义策略，学习规划中可按课程覆盖。每天凌晨 04:00 刷新，只有独立完全答对才计入目标，同题每天计一次。已接入外部 Agent 的用户请更新工作区学习预设。详见[学习模式](docs/学习模式.md)。
 - **熟练度 0–10**：答对 +1、答错 −1；满 10 视为掌握并移出错题；到 0 仍每天出题，但 3 天内答对不加分。
 - **书架**：文件、递归目录、网址；目录递归列出（上限 800 项，超出有「已截断」标记）；可挂到学习任务。
 - **错题集**：默认随机排序，筛选后按时间倒序，可编辑与删除；掌握后自动清理。
 - **学习规划与习惯**：学习任务可定时开始并发通知，可关联到科目；习惯页汇总近 14 天的学习对话时长和任务完成情况。
 - **外部工作区**：可以导入新文件夹，也可以共享原目录里的已有任务或任务分组。分组课程默认随分组共享，可按需另开独立 Agent 入口。DSH 与其他桌面 Agent 沿用同一份进度、错题和待答题组。每个工作区可分别授权学习工具和习惯摘要。详见[学习模式](docs/学习模式.md#外部工作区)。
+- **AGENTS.md 样例**可在「学习 → 外部工作区 → AGENTS.md 样例」查看、复制或下载。点「复制命令」可让已获学习工具授权的 Agent 直接读取本版样例。仓库也提供[单门课程](plugin/templates/external-agent.md)和[任务分组](plugin/templates/external-group-agent.md)两份原文。已有工作区请按[更新说明](docs/学习模式.md#agentsmd-样例)保留个人指令并更新配套脚本。
 
 ### 外观
 

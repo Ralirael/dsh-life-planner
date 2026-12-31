@@ -38,6 +38,7 @@ export function createExternalStudyPermissions(db, { write, summary, studyDay, d
       studyGoalDays: habits.studyGoalDays,
       studyDoneDays: habits.studyDoneDays,
       completionRate: habits.completionRate,
+      practice: habits.practice,
     }
   }
 

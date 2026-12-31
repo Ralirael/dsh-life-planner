@@ -289,12 +289,29 @@ try {
   await withDesktop(standalone, absentDsh, async (client, call) => {
     assert.deepEqual(await call('local.status'), { host: 'chatgpt', conflict: false, peerDetected: false, shared: false })
     assert.ok(!existsSync(absentDsh), 'standalone startup does not create or start DSH')
+    assert.deepEqual(await call('external-studies'), [])
+    assert.deepEqual(await call('external-study.samples'), {
+      course: readFileSync(new URL('../../plugin/templates/external-agent.md', import.meta.url), 'utf8').trim(),
+      group: readFileSync(new URL('../../plugin/templates/external-group-agent.md', import.meta.url), 'utf8').trim(),
+    }, 'the standalone panel offers the same two bundled preset samples without a linked course')
+    assert.deepEqual(await call('external-studies'), [], 'opening the samples leaves the external workspace list empty')
     const model = async (name, args = {}, expectError = false) => {
       const result = await client.callTool({ name, arguments: args, _meta: metadata })
       assert.equal(Boolean(result.isError), expectError, `${name}: ${result.content[0]?.text}`)
       return expectError ? null : JSON.parse(result.content[0].text)
     }
-    const list = new Set((await client.listTools()).tools.map(({ name }) => name))
+    const desktopTools = (await client.listTools()).tools
+    const list = new Set(desktopTools.map(({ name }) => name))
+    const sampleTool = desktopTools.find((tool) => tool.name === 'study_agents_md')
+    assert.equal(sampleTool.annotations.readOnlyHint, true)
+    assert.equal(sampleTool.annotations.destructiveHint, false)
+    const management = ['study_group_candidates', 'study_group_create_course', 'study_group_add_course',
+      'study_group_remove_course', 'study_group_delete_course']
+    for (const name of management) {
+      const definition = desktopTools.find((tool) => tool.name === name)
+      assert.ok(definition.inputSchema.required.includes('groupId'), 'a desktop management tool always targets a named group')
+      assert.equal(definition.annotations.destructiveHint, name === 'study_group_delete_course')
+    }
     const coreSource = readFileSync(new URL('../../plugin/index.js', import.meta.url), 'utf8')
     const coreStudyTools = [...coreSource.matchAll(/name: '(study_[a-z_]+)'/g)].map((entry) => entry[1])
     assert.deepEqual(coreStudyTools.filter((name) => !list.has(name)),
@@ -304,7 +321,20 @@ try {
     }
     await model('life_planner_register_conversation')
     const [{ id }] = (await call('conversation.permissions')).chats
+    await model('study_group_candidates', { groupId: 'unapproved' }, true)
+    await model('study_agents_md', {}, true)
+    await model('study_register_task', { title: 'Unapproved task' }, true)
+    assert.deepEqual(await call('study-tasks'), [])
     await call('conversation.permissions', { id, scope: 'study', enabled: true })
+    const builtIns = await call('external-study.samples')
+    const example = await model('study_agents_md', { kind: 'group' })
+    assert.equal(example.content, builtIns.group)
+    assert.equal((await model('study_agents_md')).content, builtIns.course)
+    assert.deepEqual(await model('study_agents_md', { kind: 'group', ifRevision: example.revision }),
+      { kind: 'group', revision: example.revision, unchanged: true })
+    await model('study_agents_md', { path: 'AGENTS.md' }, true)
+    assert.deepEqual(await call('study-tasks'), [])
+    assert.deepEqual(await call('external-studies'), [])
     const task = await model('study_register_task', { title: '独立学习样例', dailyNew: 1, dailyReview: 0 })
     const code = `
       import { DatabaseSync } from 'node:sqlite';
@@ -334,12 +364,67 @@ try {
     }
     const question = (await model('study_next_questions', { taskId: task.id, count: 1 })).questions[0]
     assert.equal(question.prompt, '留存')
-    await model('study_answer', { taskId: task.id, itemId: question.itemId, answerId: question.answerId, verdict: 'correct' })
+    assert.ok(!('answer' in question) && !('extra' in question))
+    const attempt = { taskId: task.id, itemId: question.itemId, answerId: question.answerId }
+    await model('study_answer', { ...attempt, action: 'confirm' })
+    const submitted = await model('study_answer', { ...attempt, action: 'submit', response: 'test' })
+    assert.ok(submitted.answer)
+    await model('study_answer', { ...attempt, action: 'grade', verdict: 'correct' })
     assert.equal((await call('study-tasks')).find(({ id }) => id === task.id).doneToday, true)
     const group = await model('life_planner_create_study_group', { title: '独立分组' })
     assert.ok((await model('life_planner_study_groups')).some(({ id }) => id === group.id))
+    const course = await model('study_group_create_course', { groupId: group.id, title: '交接样例', template: 'list',
+      dailyNew: 1, dailyReview: 0, grading: 'strict' })
+    const otherGroup = await model('life_planner_create_study_group', { title: 'Other fixture' })
+    const member = { groupId: group.id, taskId: course.id, confirmTitle: course.title }
+    await model('study_group_remove_course', { ...member, groupId: otherGroup.id }, true)
+    assert.equal((await model('study_group_remove_course', member)).deleted, false)
+    assert.ok((await model('study_group_candidates', { groupId: group.id })).tasks.some((item) => item.id === course.id))
+    assert.equal((await model('study_group_add_course', member)).id, course.id)
+    const temp = await model('study_group_create_course', { groupId: otherGroup.id, title: 'Future fixture', future: true })
+    assert.ok(temp.scheduled)
+    const toDelete = { groupId: otherGroup.id, taskId: temp.id, confirmTitle: temp.title, confirmDelete: true }
+    await model('study_group_delete_course', { ...toDelete, confirmDelete: false }, true)
+    assert.ok((await model('study_group_delete_course', toDelete)).filesPreserved)
+    assert.ok(existsSync(temp.workspacePath))
+    await model('life_planner_select_courses', { id: group.id, taskIds: [course.id] })
+    const round = (operation, fields = {}) => model('life_planner_course_round',
+      { groupId: group.id, taskId: course.id, operation, ...fields })
+    const lease = await round('acquire')
+    await round('add', { holder: lease.holder, payload: [
+      { id: 'test1', prompt: 'fixture one', answer: 'first solution' },
+      { id: 'test2', prompt: 'fixture two', answer: 'second solution' },
+    ] })
+    const quiz = await round('pick', { holder: lease.holder, payload: ['test1', 'test2'] })
+    assert.equal(quiz.grading, 'strict')
+    const answer = (holder, index, data) => round('answer', { holder, roundId: quiz.roundId, payload: [{
+      answerId: quiz.questions[index].answerId, itemId: quiz.questions[index].itemId, ...data,
+    }] })
+    await answer(lease.holder, 0, { action: 'hint', hint: 'private clue', hintLevel: 2 })
+    await round('release', { holder: lease.holder })
+    const { holder } = await round('acquire')
+    const resumed = await round('next', { holder, count: 1 })
+    assert.equal(resumed.roundId, quiz.roundId)
+    assert.equal(resumed.questions[0].hintLevel, 2)
+    assert.doesNotMatch(JSON.stringify(resumed), /private clue/)
+    for (const index of [0, 1]) {
+      await answer(holder, index, { action: 'submit', response: 'response' })
+      const report = await answer(holder, index, { action: 'grade', verdict: 'correct' })
+      assert.equal(report.results[0].credited, index === 1)
+      assert.equal(report.results[0].correct, index === 1)
+      const current = (await model('life_planner_study_groups')).find(g => g.id === group.id)
+      assert.equal(current.doneToday, index === 1)
+      assert.equal(current.tasks[0].answeredNew, index)
+    }
+    await round('release', { holder })
+    assert.equal((await call('habits')).practice.hinted, 1)
+    assert.equal((await call('mistakes')).filter(m => m.taskId === course.id && m.hintLevel === 2).length, 1)
     await call('conversation.permissions', { id, scope: 'study-program', enabled: false })
     await model('study_run_program', { taskId: task.id, code: "console.log('revoked')" }, true)
+    await call('conversation.permissions', { id, scope: 'study', enabled: false })
+    await model('study_agents_md', { kind: 'group' }, true)
+    await model('study_group_create_course', { groupId: group.id, title: 'After revocation' }, true)
+    assert.equal((await call('study-groups')).find((entry) => entry.id === group.id).tasks.length, 1)
   }, { production: true })
   console.log('Desktop MCP panels, local storage, and isolated adoption tests passed.')
 } finally { rmSync(testRoot, { recursive: true, force: true }) }

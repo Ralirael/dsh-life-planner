@@ -56,7 +56,7 @@ const ctx = {
       return () => {}
     },
   },
-  get: () => undefined,
+  get: (key) => key === 'agentPresets' ? { presetForSession: (session) => session.preset } : undefined,
   inject: (_deps, callback) => {
     callback(child)
     return () => {}
@@ -64,7 +64,8 @@ const ctx = {
   on: () => () => {},
 }
 apply(ctx, {})
-const call = async (name, args) => JSON.parse(JSON.stringify(await tools.get(name).execute(args || {}, {})))
+const agent = { session: { id: 'runtime-course-probe', preset: 'study-teach' } }
+const call = async (name, args) => JSON.parse(JSON.stringify(await tools.get(name).execute(args || {}, { agent })))
 
 console.log('--- runtime ---')
 info('node', process.versions.node)
@@ -73,7 +74,9 @@ info('platform', `${process.platform}/${process.arch}`)
 info('execPath', process.execPath)
 info('ELECTRON_RUN_AS_NODE', process.env.ELECTRON_RUN_AS_NODE || 'unset')
 
-check('all 43 host tools register', tools.size === 43, `${tools.size}`)
+check('host tools include the complete group workflow and preset samples', tools.size === 56 && tools.has('study_agents_md') &&
+  ['candidates', 'create_course', 'add_course', 'remove_course', 'delete_course'].every((action) =>
+    tools.has('study_group_' + action)), `${tools.size}`)
 
 // --- node:sqlite, the storage the whole plugin depends on ---------------------
 let DatabaseSync = null
@@ -109,7 +112,7 @@ const task = await call('study_register_task', {
   dailyNew: 2,
   dailyReview: 2,
 })
-check('study task registers with an absolute POSIX workspace', Boolean(task.id), space)
+check('an unbound study conversation registers an absolute workspace', Boolean(task.id), space)
 
 const dbPath = join(space, 'learning', 'knowledge.db')
 const stamp = new Date().toISOString()
@@ -138,7 +141,10 @@ info('knowledge.db mode after creation', mode(dbPath))
 const quiz = await call('study_next_questions', { taskId: task.id, count: 2 })
 check('questions read from a sealed knowledge.db', quiz.questions.length === 2, `pool new ${quiz.poolNew}`)
 
-const graded = await call('study_answer', { taskId: task.id, itemId: quiz.questions[0].itemId, correct: true })
+const attempt = { taskId: task.id, itemId: quiz.questions[0].itemId, answerId: quiz.questions[0].answerId }
+await call('study_answer', { ...attempt, action: 'confirm' })
+await call('study_answer', { ...attempt, action: 'submit', response: 'Probe response' })
+const graded = await call('study_answer', { ...attempt, action: 'grade', verdict: 'correct' })
 check('study_answer records and re-seals', graded.mastered === false && mode(dbPath) === '444', `mode ${mode(dbPath)}`)
 
 let blocked = false

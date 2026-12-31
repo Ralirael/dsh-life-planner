@@ -164,7 +164,7 @@ function StudyPlanTab(props) {
     setCreateError('');
     setNewTask({
       requestId: globalThis.crypto?.randomUUID?.(), group, reloadGroups, title: '', workspacePath: '', template: 'list',
-      grading: 'neutral', dailyNew: 5, dailyReview: 10, subjectId: '', shelfIds: [], future: false, startAt: '',
+      grading: 'inherit', dailyNew: 5, dailyReview: 10, subjectId: '', shelfIds: [], future: false, startAt: '',
     });
   };
   const closeNewTask = () => { if (!creatingTask && !choosingFolder) setNewTask(null); };
@@ -559,12 +559,9 @@ function StudyPlanTab(props) {
           onChange: (value) => setTaskForm({ ...taskForm, template: value }),
           options: TEMPLATE_OPTIONS,
         }),
-        dialogSelect(t('studyGrading'), {
-          value: taskForm.grading,
-          onChange: (grading) => setTaskForm({ ...taskForm, grading }),
-          options: ['strict', 'neutral', 'lenient'].map((value) => ({ value, label: t('studyGrading_' + value) })),
-        }),
+        gradingFields(t, taskForm.grading, grading => setTaskForm({ ...taskForm, grading }), true, false, data.gradingDefault),
       ),
+      gradingRules(t, taskForm.grading, grading => setTaskForm({ ...taskForm, grading }), false, data.gradingDefault),
       taskGoals(taskForm, (patch) => setTaskForm({ ...taskForm, ...patch })),
       h(DialogDisclosure, { title: t('studyTaskLinks') },
         editingTask.parentGroupId ? h('label', { className: 'lp-tree-row' },
@@ -614,11 +611,8 @@ function StudyPlanTab(props) {
             value: newTask.template, disabled: creatingTask, options: TEMPLATE_OPTIONS,
             onChange: (template) => updateNewTask({ template }),
           }),
-          dialogSelect(t('studyGrading'), {
-            value: newTask.grading, disabled: creatingTask,
-            options: ['strict', 'neutral', 'lenient'].map((value) => ({ value, label: t('studyGrading_' + value) })),
-            onChange: (grading) => updateNewTask({ grading }),
-          })),
+          gradingFields(t, newTask.grading, grading => updateNewTask({ grading }), true, creatingTask, data.gradingDefault)),
+        gradingRules(t, newTask.grading, grading => updateNewTask({ grading }), creatingTask, data.gradingDefault),
         taskGoals(newTask, updateNewTask, creatingTask),
         h(DialogDisclosure, { title: t('studyTaskLinks') },
           taskSubject(newTask.subjectId, (subjectId) => updateNewTask({ subjectId }), creatingTask),

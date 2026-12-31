@@ -410,6 +410,78 @@ try {
   }
   const button = render().find((node) => node.type === 'button' && node.children.includes('studyExternalShare'))
   assert(button, 'the external workspaces tab offers a separate sharing action')
+  const linked = shareState[0]
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const originalUrl = URL.createObjectURL
+  try {
+    shareState[0] = []
+    const example = { course: 'Course block', group: 'Group block' }
+    let copied, selected, downloaded, blob
+    const requests = []
+    globalThis.document = { baseURI: 'https://panel.invalid/', createElement: () => ({ click() { downloaded = this.download } }) }
+    URL.createObjectURL = (value) => { blob = value; return 'blob:fixture' }
+    const clipboard = { writeText: async (text) => { copied = text } }
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard } })
+    globalThis.fetch = async (url, init) => {
+      requests.push(init.method + ' ' + url.pathname)
+      return Response.json({ ok: true, data: example })
+    }
+    const action = (nodes, name) => nodes.find((node) => node.type === 'button' && node.children.includes(name))
+    await action(render(), 'studyExternalSamples').props.onClick()
+    const dialog = render().find((node) => node.props.samples)
+    const start = shareHook
+    const sample = () => {
+      shareHook = start
+      return descendants(dialog.type(dialog.props))
+    }
+    const course = sample()
+    const field = course.find((node) => node.type === 'textarea')
+    assert(field.props.readOnly && field.props.value === example.course && action(course, 'studySampleCourse').props['aria-pressed'],
+      'the built-in course example is readable even without a linked workspace')
+    await action(course, 'studySampleCopyCommand').props.onClick()
+    assert(copied === 'node .dsh-study/study.mjs call study_agents_md' &&
+      sample().some((node) => node.children.includes('studySampleCommandCopied')),
+      'the agent shortcut copies only the course command without running it')
+    await action(course, 'studySampleCopy').props.onClick()
+    assert(copied === example.course && sample().some((node) => node.children.includes('studySampleCopied')),
+      'copy uses the displayed preset text')
+    action(course, 'studySampleGroup').props.onClick()
+    const group = sample()
+    const groupField = group.find((node) => node.type === 'textarea')
+    assert(groupField.props.value === example.group && !group.some((node) => node.children.includes('studySampleCopied')),
+      'switching to the group sample resets copy feedback')
+    const groupCommand = group.find((node) => node.type === 'input')
+    await action(group, 'studySampleCopyCommand').props.onClick()
+    assert(groupCommand.props.readOnly && copied === 'node .dsh-study/group.mjs call study_agents_md' &&
+      copied === groupCommand.props.value, 'the group shortcut uses the parent folder bridge')
+    let commandSelected = false
+    groupCommand.props.ref.current = { focus() {}, select() { commandSelected = true } }
+    groupField.props.ref.current = { focus() {}, select() { selected = true } }
+    clipboard.writeText = async () => { throw new Error('clipboard denied') }
+    await action(group, 'studySampleCopyCommand').props.onClick()
+    assert(commandSelected && !selected && sample().some((node) => node.children.includes('studySampleManualCommand')),
+      'clipboard fallback for a command selects only the command')
+    await action(group, 'studySampleCopy').props.onClick()
+    assert(selected && sample().some((node) => node.children.includes('studySampleManualCopy')),
+      'denied clipboard access selects the entire sample for manual copying')
+    action(group, 'studySampleDownload').props.onClick()
+    assert(downloaded === 'AGENTS.group.example.md' && await blob.text() === example.group + '\n' &&
+      requests.join() === 'GET /life-planner/api/external-study.samples',
+      'the download has a safe example filename and all sample operations use only one read request')
+    dialog.props.onClose()
+    globalThis.fetch = async () => Response.json({ ok: false, error: 'unknown method: external-study.samples' }, { status: 404 })
+    await action(render(), 'studyExternalSamples').props.onClick()
+    assert(render().some((node) => node.children.includes('studySampleUnavailable')),
+      'an older host offers restart guidance instead of an unknown-method error')
+  } finally {
+    shareState[0] = linked
+    shareState[6] = ''
+    URL.createObjectURL = originalUrl
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
+    else delete globalThis.navigator
+    globalThis.fetch = savedFetch
+    delete globalThis.document
+  }
   const controls = render().filter((node) => node.type === 'button').flatMap((node) => node.children)
   assert(controls.includes('studyExternalToolsRevoke') && controls.includes('studyExternalHabitsShare') &&
     controls.includes('studyExternalPlanningShare'), 'the UI offers separate study, planning and habit permissions')
@@ -472,7 +544,8 @@ try {
   }
   const renderStudy = () => {
     createStudyHook = 0
-    return descendants(plugin.__internals.StudyPlanTab({ t: (key) => key, onReload() {}, onError(message) { throw new Error(message) } }))
+    return descendants(plugin.__internals.StudyPlanTab({ t: (key) => key, data: { gradingDefault: 'strict', subjects: [], topics: [], plan: [] },
+      onReload() {}, onError(message) { throw new Error(message) } }))
   }
   const groupLayout = renderStudy().find((node) => typeof node.props.renderPlan === 'function')
   const controls = descendants(groupLayout.props.renderPlan([], { create() {} }))
@@ -485,7 +558,17 @@ try {
   const pathField = creation.find((node) => node.type === 'input' && node.props.placeholder === 'studyNewTaskFolderHint')
   assert(pathField.props.value === '' && !pathField.props.required, 'a new study task starts with an optional empty workspace path')
   title.props.onChange({ target: { value: 'Independent study' } })
-  creation.find((node) => node.props.label === 'studyGrading').props.onChange('strict')
+  const grading = creation.find(node => node.props.label === 'studyGrading')
+  assert(grading.props.value === 'inherit', 'new courses inherit the global policy')
+  assert(creation.some(node => node.props.hint === 'studyGrading_inherit · studyGrading_strict'),
+    'the effective policy and its rules are visible while inheriting')
+  grading.props.onChange('custom')
+  const customFields = renderStudy()
+  const hintTwo = customFields.find(node => node.props.label === 'hintTwo')
+  assert(hintTwo.props.value === '-', 'customizing an inherited policy starts with the actual global rules')
+  hintTwo.props.onChange('+')
+  assert(renderStudy().find(node => node.props.label === 'hintTwo').props.value === '+', 'custom hint grading is editable')
+  renderStudy().find(node => node.props.label === 'studyGrading').props.onChange('strict')
   const submit = () => renderStudy().find((node) => node.props.id === 'lp-create-study-task').props.onSubmit({ preventDefault() {} })
   await submit()
   const staleHostForm = renderStudy()

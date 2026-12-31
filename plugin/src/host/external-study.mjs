@@ -13,10 +13,36 @@ const RULES = 'AGENTS.md'
 const OVERRIDE = 'AGENTS.override.md'
 const START = '<!-- BEGIN DSH LEARNING PRESET -->'
 const END = '<!-- END DSH LEARNING PRESET -->'
-const rules = START + '\n' + readFileSync(new URL('../../templates/external-agent.md', import.meta.url), 'utf8').trim() + '\n' + END
+// Serve the exact managed blocks used during installation, never a copy of a
+// user's AGENTS.md. The packaged Markdown files can also be copied directly.
+export const externalPresetSamples = Object.freeze({
+  course: externalRulesBlock(readFileSync(new URL('../../templates/external-agent.md', import.meta.url), 'utf8')),
+  group: externalRulesBlock(readFileSync(new URL('../../templates/external-group-agent.md', import.meta.url), 'utf8')),
+})
+
+// Agents and the panel use the same bundled text. Do not use readExternalRules
+// here: it reads private workspace instructions and builds an update plan.
+export function readAgentSample(input = {}, fallback = 'course') {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some((key) => key !== 'kind' && key !== 'ifRevision')) {
+    throw new ExternalStudyInputError('只接受 kind 和 ifRevision，不能读取指定路径或工作区文件。')
+  }
+  const kind = input.kind === undefined || input.kind === 'auto' ? fallback : input.kind
+  if (kind !== 'course' && kind !== 'group') throw new ExternalStudyInputError('请选择 auto、course 或 group。')
+  if (input.ifRevision !== undefined &&
+      (typeof input.ifRevision !== 'string' || !/^[a-f0-9]{64}$/i.test(input.ifRevision))) {
+    throw new ExternalStudyInputError('请传入上次读取样例返回的 revision，或省略 ifRevision 获取全文。')
+  }
+  const content = externalPresetSamples[kind]
+  const revision = createHash('sha256').update(content.replace(/\r\n/g, '\n')).digest('hex')
+  if (revision === input.ifRevision?.toLowerCase()) return { kind, revision, unchanged: true }
+  return { kind, revision, unchanged: false, content }
+}
+
 const overrideRules = START + '\n在处理学习任务前，请先读取同目录的 AGENTS.md，按其中的 Life Planner 学习模式预设执行。\n' + END
 const kitFiles = {
   'study.mjs': './study-workspace-agent.mjs',
+  'study-attempts.mjs': './study-attempts.mjs',
   'study-knowledge.mjs': './study-knowledge.mjs',
   'study-workspace-protocol.mjs': './study-workspace-protocol.mjs',
   'study-tool-client.mjs': './study-tool-client.mjs',
@@ -52,13 +78,20 @@ function patchRules(current, managed) {
     start >= end || before.indexOf(START, start + START.length) !== -1 || before.indexOf(END, end + END.length) !== -1
   ))) throw new ExternalStudyInputError("学习预设标记不完整或重复，请检查已有的 AGENTS 指令文件。")
   let next = before
-  if (start >= 0) next = before.slice(0, start) + managed + before.slice(end + END.length)
+  if (start >= 0) {
+    // A previous local installer placed supplemental notes at the end of
+    // the managed block. Keep that section outside it on explicit refresh.
+    const previous = before.slice(start + START.length, end)
+    const notes = previous.match(/^### 本机补充说明[ \t]*\r?\n[\s\S]*$/m)
+    const keep = notes ? '\n\n' + notes[0].replace(/\r?\n$/, '') : ''
+    next = before.slice(0, start) + managed + keep + before.slice(end + END.length)
+  }
   else next += (before ? (before.endsWith('\n') ? '\n' : '\n\n') : '') + managed + '\n'
   if (Buffer.byteLength(next, 'utf8') > canRead) throw new ExternalStudyInputError("追加预设后的 AGENTS 指令文件太大。")
   return { next, needsApproval: current !== null && start < 0 }
 }
 
-export function readExternalRules(root, managed = rules) {
+export function readExternalRules(root, managed = externalPresetSamples.course) {
   const main = fileText(root, [RULES])
   const override = fileText(root, [OVERRIDE])
   const changes = [{ name: RULES, before: main, managed, ...patchRules(main, managed) }]
@@ -67,12 +100,14 @@ export function readExternalRules(root, managed = rules) {
     changes,
     preview: changes.map((change) => change.name + '\n\n' + change.managed).join('\n\n'),
     needsApproval: changes.some((change) => change.needsApproval),
-    revision: createHash('sha256').update(JSON.stringify([main, override])).digest('hex'),
+    revision: createHash('sha256').update(JSON.stringify(changes.map(({ before, managed }) => [before, managed]))).digest('hex'),
   }
 }
 
 export function externalRulesBlock(template) {
-  return START + '\n' + template.trim() + '\n' + END
+  const text = template.trim()
+  if (text.startsWith(START) && text.endsWith(END)) return text
+  return START + '\n' + text + '\n' + END
 }
 
 export function installGroupKit(root, changes, content) {
@@ -325,7 +360,7 @@ export function createExternalStudy(db, deps) {
     return {
       version: WORKSPACE_VERSION, id: workspace.id, active: enabled, cursor: workspace.cursor,
       activeRoot: workspace.path, grouped, shared: !grouped && Boolean(workspace.shared),
-      title: task.title, template: task.template, grading: task.grading,
+      title: task.title, template: task.template, grading: deps.policy(task), askGrading: deps.askGrading(),
       runtime: { path: process.execPath, runAsNode: Boolean(process.versions.electron) || process.env.ELECTRON_RUN_AS_NODE === '1' },
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, day, progress, goal,
       defaults: { newTarget: task.daily_new, reviewTarget: task.daily_review },
@@ -345,6 +380,30 @@ export function createExternalStudy(db, deps) {
 
   function assertTaskIdle(id) {
     if (attachingTask === id) throw new ExternalStudyInputError('这个学习目录正在迁入，请稍后再试。')
+  }
+
+  // An agent must not change the owner of a course in another agent's turn.
+  // Read the existing journal without starting a round or creating a database.
+  function assertCourseIdle(taskId, leaving = false) {
+    assertTaskIdle(taskId)
+    const folder = forTask(taskId)
+    if (!folder) return
+    if (isMissing(folder.path, folder.id)) throw new ExternalStudyInputError('请先恢复课程的原工作区。')
+    const bank = knowledgeFile(folder.path)
+    if (!bank) return
+    const conn = new DatabaseSync(bank, { readOnly: true })
+    try {
+      conn.exec('PRAGMA busy_timeout=200; PRAGMA trusted_schema=OFF')
+      const table = conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+      if (table.get('lp_study_lease') && conn.prepare(
+        'SELECT 1 FROM lp_study_lease WHERE workspace_id=? AND expires>?').get(folder.id, Date.now())) {
+        throw new ExternalStudyInputError('这门课程正在使用中。请先释放课程占用再调整分组。')
+      }
+      if (leaving && table.get('lp_external_rounds') && conn.prepare(
+        'SELECT 1 FROM lp_external_rounds WHERE workspace_id=? AND finished=0').get(folder.id)) {
+        throw new ExternalStudyInputError('这门课程还有未结束的题组。请先完成或经用户确认结束该轮。')
+      }
+    } finally { conn.close() }
   }
 
   function waitForKnowledgeWriter(root) {
@@ -368,7 +427,10 @@ export function createExternalStudy(db, deps) {
         .run(id, taskId)
       db.prepare('UPDATE study_tasks SET workspace_path=? WHERE id=?').run(destination, taskId)
       associate()
-      installKit(destination, id, readExternalRules(destination).changes, settings(forTask(taskId), deps.task(taskId), new Date()))
+      // Joining a group is not a request to upgrade a course's existing rules.
+      // Only add missing blocks. Explicit preset refresh handles replacement.
+      const missingRules = readExternalRules(destination).changes.filter(({ before }) => !before?.includes(START))
+      installKit(destination, id, missingRules, settings(forTask(taskId), deps.task(taskId), new Date()))
     })
   }
 
@@ -544,18 +606,22 @@ export function createExternalStudy(db, deps) {
     return { id, path: root }
   }
 
-  function detach(id, removeTask) {
+  function detach(id, removeTask, { requireIdle = false } = {}) {
     const folder = getWorkspace(id)
     const link = getLink(id)
     if (!folder || !link?.active) return { id }
     assertTaskIdle(link.task_id)
     if (!removeTask && deps.groupOf(link.task_id)) throw new ExternalStudyInputError('此课程属于任务分组，请使用「交回分组管理」。')
     function disconnect(root) {
-      deps.write(() => {
+      const retire = () => {
         deps.clearPermissions(id, root)
         db.prepare('UPDATE external_study_links SET active=0 WHERE workspace_id=?').run(id)
         removeTask?.()
-      })
+      }
+      // The workspace is already inactive. Retire the group-only marker and
+      // host key atomically so a later independent share can start normally.
+      if (root && deps.dshOnly?.(link.task_id)) writeCourseManagement(root, link.task_id, true, retire)
+      else deps.write(retire)
     }
     // Import pending changes before disconnecting. Even when unavailable, the
     // original files and already imported progress are retained.
@@ -567,9 +633,10 @@ export function createExternalStudy(db, deps) {
     const before = fileText(folder.path, configPath, 512 * 1024)
     const config = JSON.parse(before)
     writeIfChanged(folder.path, configPath,
-      JSON.stringify({ ...config, active: false, habits: undefined, toolGrant: undefined, planningGrant: undefined, profileGrant: undefined }, null, 2) + '\n', 512 * 1024)
+      JSON.stringify({ ...config, active: false, grouped: false, habits: undefined, toolGrant: undefined, planningGrant: undefined, profileGrant: undefined }, null, 2) + '\n', 512 * 1024)
     try {
       waitForKnowledgeWriter(folder.path)
+      if (requireIdle) assertCourseIdle(link.task_id, true)
       let synced
       for (let i = 0; i < 10; i++) {
         synced = syncOne({ ...forTask(link.task_id), task_id: link.task_id }, new Date(), false)
@@ -769,8 +836,10 @@ export function createExternalStudy(db, deps) {
       LP_STUDY_HOLDER: trimText(values.holder, 100), LP_STUDY_HOST_KEY: key || '' }
     if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
     const script = fileURLToPath(new URL(kitFiles['study.mjs'], import.meta.url))
+    const payload = operation === 'next' && values.payload == null
+      ? { newCount: values.newCount, reviewCount: values.reviewCount } : values.payload
     const result = spawnSync(process.execPath, [script, operation, ...command[operation]], {
-      cwd: folder.path, input: JSON.stringify(values.payload ?? null), encoding: 'utf8', env,
+      cwd: folder.path, input: JSON.stringify(payload ?? null), encoding: 'utf8', env,
       timeout: 20000, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
     })
     if (result.status !== 0) {
@@ -797,7 +866,7 @@ export function createExternalStudy(db, deps) {
     else installKit(folder.path, folder.id, [])
   }
 
-  return { list, prepare, attach, relocate, detach, resetAuthorizations, sync, syncTask, forTask, assertTaskIdle, isMissing,
+  return { list, prepare, attach, relocate, detach, resetAuthorizations, sync, syncTask, forTask, assertTaskIdle, assertCourseIdle, isMissing,
     migrateIntoGroup, enrollNewCourse, setCourseManagement, groupCommand, refreshTaskKit,
     isManaged: (id) => attachingTask === id || Boolean(forTask(id)) }
 }

@@ -180,6 +180,7 @@ function MistakeTab(props) {
                   item.reason
                     ? h('div', { className: 'lp-card-meta lp-mistake-reason' }, `${t('mistakeReason')}: ${item.reason}`)
                     : null,
+                  item.hintLevel != null ? h('div', { className: 'lp-meta' }, t('gradeHintLevel') + ' L' + item.hintLevel) : null,
                   item.memoryTip ? h('div', { className: 'lp-card-meta lp-mistake-reason' }, item.memoryTip) : null,
                   sourceList(item, 'lp-card-meta'),
                   h('div', { className: 'lp-card-meta' }, item.createdAt ? dayKey(new Date(item.createdAt)) : ''),

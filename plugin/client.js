@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
 // i18n.js — dictionaries for both locales; edit only the strings here.
 const DICTS = {
   zh: {
+    gradeHintLevel: '作答时提示等级',
     profileTitle: '学习画像',
     profileLong: '长期画像',
     profileRecent: '近期画像',
@@ -81,10 +82,35 @@ const DICTS = {
     studyMoveUp: "科目上移",
     studyMoveDown: "科目下移",
     studyExistingPlans: "之前生成的计划",
-    studyGrading: "部分正确的判定",
-    studyGrading_strict: "严格 · 判错",
-    studyGrading_neutral: "适中 · 熟练度不变",
-    studyGrading_lenient: "宽松 · 判对",
+    studyGrading: "判题严格程度",
+    studyGrading_strict: "严格",
+    studyGrading_neutral: "中等",
+    studyGrading_lenient: "宽松",
+    studyGrading_inherit: "跟随全局设置",
+    studyGrading_custom: "自定义",
+    gradeSection: "学习判题与熟练度",
+    gradePrompt: "学习时确认判题策略",
+    gradeAsk_first: "首次使用该策略时",
+    gradeAsk_always: "每轮取题时",
+    gradeAsk_never: "无需询问",
+    gradeGoal: "每天凌晨 04:00 刷新。仅独立完全答对计入目标，同题每天计一次。切换会话或 Agent 会保留提示记录，跨日后可重新独立尝试。",
+    gradeExplain: "独立答对判对，答错判错。提示后答对按以下规则结算熟练度，同时部分答对时取更严格的结果。",
+    gradeRules: "熟练度判定规则",
+    hintOne: "L1 方向提示",
+    hintTwo: "L2 关键步骤",
+    hintThree: "L3 部分答案",
+    hintFour: "L4 已看完整答案",
+    gradePartial: "部分答对",
+    gradeRight: "判对",
+    gradeHold: "不调整",
+    gradeWrong: "判错",
+    gradePractice: "练习",
+    gradeIndependent: "独立答对",
+    gradeHinted: "提示后答对",
+    gradeDepend: "提示使用率",
+    gradeRecovered: "跨日独立答对（曾用提示）",
+    gradeQuality: "作答表现 · 近 14 个学习日",
+    gradeCourses: "按课程查看",
     notifyStudy: "学习任务开始",
     habitSessions: "按学习来源统计",
     habitTimingScope: '前台学习连续 5 分钟无操作时暂停计时。外部学习按实测上报。各来源保留明细，汇总时重叠时段只计一次。',
@@ -243,8 +269,25 @@ const DICTS = {
     studyExternalShareGroupNote: '从分组工作区访问各门课程，继续沿用原有进度。',
     studyGroupSection: '任务分组',
     studyExternalSync: '立即同步',
+    studyExternalSamples: 'AGENTS.md 样例',
+    studySampleCourse: '单门课程',
+    studySampleGroup: '任务分组',
+    studySampleCourseHint: '用于单门课的目录，包括分组下的课程目录。可复制下方整段，替换 AGENTS.md 中的 DSH LEARNING PRESET 段，含首尾标记。',
+    studySampleGroupHint: '用于共享分组的根目录。只替换 AGENTS.md 中的 DSH LEARNING PRESET 段，含首尾标记。保留 DSH STUDY GROUP 段和各课程的独立说明。',
+    studySampleUpdateHint: '个人说明请放在标记外。首次使用请导入或共享文件夹。已关联的工作区可点「更新学习预设」同时更新指令和脚本。',
+    studySampleCopy: '复制样例',
+    studySampleCommandHint: '已获学习工具授权的 Agent 可在对应目录运行下方命令，直接读取此样例。',
+    studySampleCopyCommand: '复制命令',
+    studySampleCommandCopied: '已复制 Agent 读取命令。',
+    studySampleManualCommand: '已选中命令，按 Ctrl+C 或 ⌘C 复制。',
+    studySampleCopied: '已复制完整预设段。',
+    studySampleManualCopy: '已选中样例，按 Ctrl+C 或 ⌘C 复制。',
+    studySampleDownload: '下载 .md',
+    studySampleDownloadFailed: '当前窗口无法下载文件，请复制样例。',
+    studySampleUnavailable: '暂时无法读取内置样例。请确认学习面板已启用，更新插件后请重启应用。',
     studyExternalRefreshPreset: '更新学习预设',
     studyExternalRefreshNotice: '更新文件夹中 Life Planner 管理的指令段和脚本。标记内的自定义文字会被下列内容替换，标记外的文字保留。',
+    studyGroupRefreshNotice: '更新分组根目录的外部学习预设以及分组和课程脚本。保留分组基础说明和子课程的 AGENTS.md。请先把自定义文字移到预设标记外。',
     studyExternalEmpty: '暂无外部工作区。导入文件夹后，会在里面安装学习预设。',
     studyExternalPath: '文件夹路径',
     studyExternalChoose: '选择文件夹',
@@ -270,6 +313,7 @@ const DICTS = {
     studyExternalToolsRevoke: '撤销学习工具',
     studyExternalToolsShared: '已授权学习工具',
     studyExternalToolsConfirm: '允许此工作区的 Agent 使用 Life Planner 学习工具？课程操作限于已共享课程。此授权也允许访问和修改全局书架、科目及周时间表。习惯摘要另行授权。',
+    studyExternalGroupToolsConfirm: '允许分组 Agent 管理本组课程？它可以新建课程、加入分组目录下的独立任务、移出课程，也可以在明确确认后删除任务及插件进度。课程文件保留。授权还包括全局书架、科目和周时间表，习惯摘要另行授权。',
     studyExternalPlanningShare: '授权规划工具',
     studyExternalPlanningRevoke: '撤销规划工具',
     studyExternalPlanningShared: '已授权规划工具',
@@ -643,6 +687,7 @@ const DICTS = {
     wd6: '日',
   },
   en: {
+    gradeHintLevel: 'Hint level',
     profileTitle: 'Learner profile',
     profileLong: 'Long-term profile',
     profileRecent: 'Recent profile',
@@ -713,10 +758,35 @@ const DICTS = {
     studyMoveUp: "Move subject up",
     studyMoveDown: "Move subject down",
     studyExistingPlans: "Previously generated plans",
-    studyGrading: "Grading for partially correct answers",
-    studyGrading_strict: "Strict · mark incorrect",
-    studyGrading_neutral: "Balanced · leave mastery unchanged",
-    studyGrading_lenient: "Lenient · mark correct",
+    studyGrading: "Grading policy",
+    studyGrading_strict: "Strict",
+    studyGrading_neutral: "Balanced",
+    studyGrading_lenient: "Lenient",
+    studyGrading_inherit: "Use global policy",
+    studyGrading_custom: "Custom",
+    gradeSection: "Study grading and mastery",
+    gradePrompt: "Confirm policy",
+    gradeAsk_first: "First use per policy",
+    gradeAsk_always: "Every round",
+    gradeAsk_never: "Never",
+    gradeGoal: "Resets at 04:00. Only fully correct, unassisted answers count once per item per study day. Hints follow handoffs. Restart independently after the next reset.",
+    gradeExplain: "Independent correct and wrong answers retain their verdict. For assisted correct answers use the rules below. For partial answers apply the stricter outcome.",
+    gradeRules: "Mastery rules",
+    hintOne: "L1 Direction",
+    hintTwo: "L2 Key step",
+    hintThree: "L3 Partial solution",
+    hintFour: "L4 Solution seen",
+    gradePartial: "Partially correct",
+    gradeRight: "Correct",
+    gradeHold: "No change",
+    gradeWrong: "Incorrect",
+    gradePractice: "Attempts",
+    gradeIndependent: "Correct unassisted",
+    gradeHinted: "Correct assisted",
+    gradeDepend: "Hint use",
+    gradeRecovered: "Independent after earlier hints",
+    gradeQuality: "Practice · last 14 study days",
+    gradeCourses: "By course",
     notifyStudy: "Study task starting",
     habitSessions: "By study source",
     habitTimingScope: 'Foreground timing pauses after 5 minutes of inactivity. External apps report measured intervals. Each source keeps its own time, and totals count overlapping intervals once.',
@@ -875,8 +945,25 @@ const DICTS = {
     studyExternalShareGroupNote: 'Access the courses from the group workspace and continue their existing progress.',
     studyGroupSection: 'Study group',
     studyExternalSync: 'Sync now',
+    studyExternalSamples: 'AGENTS.md samples',
+    studySampleCourse: 'Single course',
+    studySampleGroup: 'Task group',
+    studySampleCourseHint: 'For a course folder, including one inside a group. Replace the DSH LEARNING PRESET block in AGENTS.md, including both markers.',
+    studySampleGroupHint: 'For the shared group root. Replace only the DSH LEARNING PRESET block in AGENTS.md, including both markers. Keep the DSH STUDY GROUP block and each course’s instructions.',
+    studySampleUpdateHint: 'Keep personal notes outside the markers. Import or share new folders first. For linked workspaces, use “Update study preset” to update instructions and helper scripts together.',
+    studySampleCopy: 'Copy sample',
+    studySampleCommandHint: 'An agent with study tools enabled can run this command in the corresponding folder to read the sample.',
+    studySampleCopyCommand: 'Copy command',
+    studySampleCommandCopied: 'Copied the agent command.',
+    studySampleManualCommand: 'Command selected. Press Ctrl+C or ⌘C to copy.',
+    studySampleCopied: 'Copied the complete preset block.',
+    studySampleManualCopy: 'Sample selected. Press Ctrl+C or ⌘C to copy.',
+    studySampleDownload: 'Download .md',
+    studySampleDownloadFailed: 'Downloads are unavailable here. Copy the sample instead.',
+    studySampleUnavailable: 'Built-in samples are unavailable. Check that the study panel is enabled and restart the app after updating.',
     studyExternalRefreshPreset: 'Update study preset',
     studyExternalRefreshNotice: 'Update the Life Planner instruction blocks and helper scripts in this folder. The text below replaces any edits inside the markers. Text outside them is preserved.',
+    studyGroupRefreshNotice: 'Update the external preset in the group root and helper scripts for the group and its courses. The group’s base instructions and course AGENTS.md files will stay intact. Move personal edits outside the preset markers first.',
     studyExternalEmpty: 'Import a folder to install the study preset.',
     studyExternalPath: 'Folder path',
     studyExternalChoose: 'Choose folder',
@@ -902,6 +989,7 @@ const DICTS = {
     studyExternalToolsRevoke: 'Revoke study tools',
     studyExternalToolsShared: 'Study tools authorized',
     studyExternalToolsConfirm: 'Allow agents in this workspace to use Life Planner study tools? Course tools only affect shared courses. This also grants access to edit the shared bookshelf, subjects, and weekly schedule. Habit summaries require separate authorization.',
+    studyExternalGroupToolsConfirm: 'Allow this agent to manage courses in this group? It can create courses, add independent tasks directly under this folder, remove members and delete a task and its planner progress after explicit confirmation. Course files are kept. This also grants access to edit the shared bookshelf, subjects and weekly schedule. Habit summaries require separate authorization.',
     studyExternalPlanningShare: 'Authorize planning tools',
     studyExternalPlanningRevoke: 'Revoke planning tools',
     studyExternalPlanningShared: 'Planning tools authorized',
@@ -1484,6 +1572,10 @@ html[data-lp-mistake-fixed="true"] .lp-mistake-grid .lp-mistake-reason{-webkit-l
 .lp-external-path-field{align-items:end;}
 .lp-external-path-field .lp-field{flex:1 1 190px;min-width:0;}
 .lp-external-preview{max-block-size:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid var(--lp-workspace-line,var(--dsw-alias-border-l2));border-radius:8px;font-size:var(--lp-meta-fs,12px);}
+.lp-page .lp-modal textarea.lp-external-sample{display:block;box-sizing:border-box;width:100%;height:clamp(140px,40vh,430px);padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;overscroll-behavior:contain;font:normal var(--lp-meta-fs,13px)/1.65 ui-monospace,Consolas,monospace;user-select:text;}
+.lp-external-sample-status:empty{display:none;}
+.lp-external-sample-command{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
+.lp-external-sample-command input.lp-input{flex:1 1 29em;min-width:0;max-width:100%;font:normal var(--lp-meta-fs,13px)/1.5 ui-monospace,Consolas,monospace;user-select:text;}
 .lp-external-badge{margin-inline-start:6px;vertical-align:middle;white-space:nowrap;}
 .lp-mistake-preview{width:min(760px,100%);max-height:80vh;overflow:auto;}
 .lp-mistake-preview .lp-pre-block{margin-top:10px;}
@@ -4391,6 +4483,45 @@ if (typeof document !== 'undefined' && !document.getElementById('life-planner-di
   document.head.appendChild(sheet);
 }
 
+// ---- grading.js ----
+// Injected by build-client from the same policy table as offline grading.
+const gradingPresets = {"lenient":"+++0+","neutral":"+0--0","strict":"0----"};
+
+function gradingCode(value) {
+  return value?.startsWith('custom:') ? value.slice(7) : gradingPresets[value];
+}
+
+function gradingFields(t, value, change, inherited = true, disabled = false, globalPolicy = 'neutral') {
+  const mode = value?.startsWith('custom:') ? 'custom' : value;
+  const rules = gradingCode(value === 'inherit' ? globalPolicy : value);
+  const options = [...(inherited ? ['inherit'] : []), 'lenient', 'neutral', 'strict', 'custom'];
+  return dialogSelect(t('studyGrading'), {
+    value: mode, disabled,
+    options: options.map(key => ({ value: key, label: t('studyGrading_' + key) })),
+    onChange: key => change(key === 'custom' ? 'custom:' + (rules || gradingPresets.neutral) : key),
+  });
+}
+
+function gradingRules(t, value, change, disabled = false, globalPolicy = 'neutral') {
+  const custom = value?.startsWith('custom:');
+  const effective = value === 'inherit' ? globalPolicy : value;
+  const rules = gradingCode(effective);
+  const hint = value === 'inherit' ? t('studyGrading_inherit') + ' · ' +
+    t('studyGrading_' + (effective.startsWith('custom:') ? 'custom' : effective)) : undefined;
+  const labels = ['hintOne','hintTwo','hintThree','hintFour','gradePartial'];
+  const outcomes = ['+', '0', '-'].map((key, index) => ({ value: key, label: t(['gradeRight','gradeHold','gradeWrong'][index]) }));
+  return h('div', { className: 'lp-field' },
+    h('div', { className: 'lp-meta' }, t('gradeGoal')),
+    rules ? h(DialogDisclosure, { title: t('gradeRules'), hint, open: custom ? true : undefined },
+      h('p', { className: 'lp-meta' }, t('gradeExplain')),
+      ...labels.map((label, index) => h('div', { key: label, style: {
+        display: 'grid', alignItems: 'center', gridTemplateColumns: 'minmax(0,1fr) minmax(130px,.65fr)', gap: 10, padding: '5px 0',
+      } }, h('span', null, t(label)), custom ? h(Dropdown, {
+        label: t(label), options: outcomes, value: rules[index], disabled,
+        onChange: key => change('custom:' + rules.slice(0, index) + key + rules.slice(index + 1)),
+      }) : h('span', null, outcomes.find(o => o.value === rules[index])?.label)))) : null);
+}
+
 // ---- study-activity.js ----
 const STUDY_ACTIVITY_SAMPLE = 15000;
 const STUDY_ACTIVITY_IDLE = 300000;
@@ -7049,6 +7180,7 @@ function SettingsModal(props) {
       adviceRegion: (form.adviceRegion || '').trim(),
       calendarAutoRefresh: form.calendarAutoRefresh !== false,
       adviceRegionLocked: form.adviceRegionLocked === true,
+      gradingDefault: form.gradingDefault || 'neutral', gradingPrompt: form.gradingPrompt || 'first',
       dailyAdvice: form.dailyAdvice !== false,
     };
     for (const key of Object.keys(patch)) {
@@ -7502,6 +7634,13 @@ function SettingsModal(props) {
     h(
       'div',
       { className: 'lp-settings-sections' },
+      group('gradeSection',
+        h('div', { className: 'lp-dialog-grid' },
+          gradingFields(t, form.gradingDefault || 'neutral', value => set('gradingDefault', value), false),
+          dialogSelect(t('gradePrompt'), { value: form.gradingPrompt || 'first',
+            onChange: value => set('gradingPrompt', value),
+            options: ['first','always','never'].map(value => ({ value, label: t('gradeAsk_' + value) })) })),
+        gradingRules(t, form.gradingDefault || 'neutral', value => set('gradingDefault', value))),
       group('settingsLocation',
         h('div', { className: 'lp-setting-grid' },
           h('label', { className: 'lp-field' }, h('span', null, t('tipRegion')),
@@ -7753,7 +7892,7 @@ function SettingsModal(props) {
   return h(
     Modal,
     {
-      title: `${t('settings')} · v0.9.52`,
+      title: `${t('settings')} · v0.9.53`,
       className: 'lp-settings',
       onClose: close,
     },
@@ -8585,6 +8724,64 @@ function SessionSwitch(props) {
 }
 
 // ---- panels/study-external.js ----
+function ExternalPresetSamples({ t, samples, onClose }) {
+  const [kind, setKind] = React.useState('course');
+  const [notice, setNotice] = React.useState('');
+  const field = React.useRef(null);
+  const commandField = React.useRef(null);
+  const source = samples[kind];
+  const command = 'node .dsh-study/' + (kind === 'group' ? 'group' : 'study') + '.mjs call study_agents_md';
+  const copy = async (ref, text, copied, manual) => {
+    const current = ref.current;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (ref.current === current) setNotice(copied);
+    } catch {
+      // If the host denies clipboard access, select only the requested text.
+      if (!current || ref.current !== current) return;
+      current.focus();
+      current.select();
+      setNotice(manual);
+    }
+  };
+  const download = () => {
+    try {
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(new Blob([source, '\n'], { type: 'text/markdown;charset=utf-8' }));
+      try {
+        link.href = url;
+        link.download = 'AGENTS.' + kind + '.example.md';
+        link.click();
+        setNotice('');
+      } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    } catch { setNotice('studySampleDownloadFailed'); }
+  };
+  return h(Modal, { title: t('studyExternalSamples'), titleMeta: 'v0.9.53', wide: true, onClose },
+    h('div', { className: 'lp-tabs', role: 'group', 'aria-label': t('studyExternalSamples') },
+      ...['course', 'group'].map(key => h('button', {
+        key, type: 'button', className: 'lp-tab', 'data-active': String(kind === key), 'aria-pressed': kind === key,
+        onClick: () => { setKind(key); setNotice(''); },
+      }, t(key === 'course' ? 'studySampleCourse' : 'studySampleGroup')))),
+    h('div', { className: 'lp-meta' }, t(kind === 'course' ? 'studySampleCourseHint' : 'studySampleGroupHint')),
+    h('textarea', { key: kind, ref: field, className: 'lp-input lp-external-sample', readOnly: true, spellCheck: false,
+      'aria-label': t(kind === 'course' ? 'studySampleCourse' : 'studySampleGroup') + ' AGENTS.md', value: source }),
+    h('div', { className: 'lp-meta' }, t('studySampleUpdateHint')),
+    h('div', { className: 'lp-meta' }, t('studySampleCommandHint')),
+    h('div', { className: 'lp-external-sample-command' },
+      h('input', { key: 'cmd-' + kind, ref: commandField, className: 'lp-input', readOnly: true,
+        'aria-label': t('studySampleCommandHint'), spellCheck: false, value: command, onFocus: (e) => e.target.select() }),
+      h('button', { className: 'lp-btn-ghost', type: 'button',
+        onClick: () => copy(commandField, command, 'studySampleCommandCopied', 'studySampleManualCommand') },
+        t('studySampleCopyCommand'))),
+    h('div', { role: 'status', className: 'lp-meta lp-external-sample-status' }, notice ? t(notice) : ''),
+    h(DialogActions, null,
+      h('button', { className: 'lp-btn-ghost', type: 'button', onClick: onClose }, t('close')),
+      h('button', { className: 'lp-btn-ghost', type: 'button', onClick: download }, t('studySampleDownload')),
+      h('button', { className: 'lp-btn', type: 'button',
+        onClick: () => copy(field, source, 'studySampleCopied', 'studySampleManualCopy') }, t('studySampleCopy'))),
+  );
+}
+
 function ExternalStudyTab({ t, onReload }) {
   const [folders, setFolders] = React.useState(null);
   const [tasks, setTasks] = React.useState([]);
@@ -8593,6 +8790,7 @@ function ExternalStudyTab({ t, onReload }) {
   const [preview, setPreview] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [samples, setSamples] = React.useState(null);
   const longRequest = { timeout: 130000, retries: 0 };
   const fail = (reason) => setError(reason.message);
   const load = () => api('external-studies', undefined, { fresh: true }).then(setFolders).catch(fail);
@@ -8610,7 +8808,7 @@ function ExternalStudyTab({ t, onReload }) {
     if (busy) return;
     setBusy(true);
     setError('');
-    work().catch(fail).finally(() => setBusy(false));
+    return work().catch(fail).finally(() => setBusy(false));
   };
   const update = (patch) => {
     setPreview(null);
@@ -8654,6 +8852,14 @@ function ExternalStudyTab({ t, onReload }) {
     const opened = await api('external-study.open', { id: folder.id });
     if (!opened) throw new Error(t('studyExternalOpenFailed'));
   });
+  const showSamples = () => perform(async () => {
+    const next = await api('external-study.samples', undefined, { fresh: true, retries: 0 }).catch((error) => {
+      if (error.message === 'unknown method: external-study.samples' || error.message.startsWith('HTTP 404:')) return null;
+      throw error;
+    });
+    if (!next?.course || !next?.group) throw new Error(t('studySampleUnavailable'));
+    setSamples(next);
+  });
   const refreshPreset = (folder) => perform(async () => {
     const request = { path: folder.path, refreshId: folder.id, groupId: folder.groupId };
     const details = await api('external-study.preview', request);
@@ -8690,6 +8896,8 @@ function ExternalStudyTab({ t, onReload }) {
       h('div', { className: 'lp-group-head lp-external-head' },
         h('strong', null, t('studyTabExternal')),
         h('div', { className: 'lp-external-actions' },
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: showSamples },
+            t('studyExternalSamples')),
           h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
             onClick: () => perform(() => api('external-study.sync', {}).then((next) => { setFolders(next); return onReload(); })),
           }, t('studyExternalSync')),
@@ -8720,7 +8928,8 @@ function ExternalStudyTab({ t, onReload }) {
               }, t(folder.habitsShared ? 'studyExternalHabitsRevoke' : 'studyExternalHabitsShare')),
               (!folder.missing || folder.toolsShared) && h('button', {
                 className: 'lp-btn-ghost', type: 'button', disabled: busy,
-                onClick: () => togglePermission(folder, 'tools', folder.toolsShared, 'studyExternalToolsConfirm'),
+                onClick: () => togglePermission(folder, 'tools', folder.toolsShared,
+                  folder.groupId ? 'studyExternalGroupToolsConfirm' : 'studyExternalToolsConfirm'),
               }, t(folder.toolsShared ? 'studyExternalToolsRevoke' : 'studyExternalToolsShare')),
               (!folder.missing || folder.planningShared) && h('button', {
                 className: 'lp-btn-ghost', type: 'button', disabled: busy,
@@ -8745,12 +8954,14 @@ function ExternalStudyTab({ t, onReload }) {
             ),
           )),
     ),
+    samples ? h(ExternalPresetSamples, { t, samples, onClose: () => setSamples(null) }) : null,
     form ? h(Modal, { title: t(form.refreshId ? 'studyExternalRefreshPreset' : form.folder ? 'studyExternalRelocate' : form.share ? 'studyExternalShare' : 'studyExternalImport'), onClose: close },
       preview ? h('div', { className: 'lp-field' },
         h('strong', null, preview.taskTitle || preview.root),
         preview.transfer ? h('p', { className: 'lp-meta' }, t('studyExternalCopyNotice')) : null,
-        preview.needsApproval ? h('div', null,
-          h('p', { className: 'lp-meta' }, t(form.refreshId ? 'studyExternalRefreshNotice' : 'studyExternalAppendNotice')),
+        preview.needsApproval || form.refreshId ? h('div', null,
+          h('p', { className: 'lp-meta' }, t(!form.refreshId ? 'studyExternalAppendNotice'
+            : form.groupId ? 'studyGroupRefreshNotice' : 'studyExternalRefreshNotice')),
           h('pre', { className: 'lp-external-preview', tabIndex: 0 }, preview.preview),
         ) : null,
       ) : h('div', { className: 'lp-field' },
@@ -8834,6 +9045,16 @@ function StudyHabitTab({ t, data: habits, advice }) {
     const rest = whole % 60;
     return minutes ? minutes + t('studyMinuteUnit') + (rest ? ' ' + rest + t('studySecondUnit') : '') : whole + t('studySecondUnit');
   };
+  const practiceLine = row => {
+    const pct = (n, total) => total ? Math.round(100 * n / total) + '%' : '—';
+    return [
+      t('gradePractice') + ' ' + row.attempts,
+      t('gradeIndependent') + ' ' + pct(row.independentCorrect, row.attempts - row.hinted),
+      t('gradeHinted') + ' ' + pct(row.hintedCorrect, row.hinted),
+      t('gradeDepend') + ' ' + pct(row.hinted, row.attempts),
+      t('gradeRecovered') + ' ' + row.recoveredIndependent,
+    ].join(' · ');
+  };
   const metrics = [
     [t('habitStreak'), `${data.streak || 0} ${t('habitDays')}`],
     [t('habitAvg'), duration(data.averageSeconds ?? data.averageMinutes * 60)],
@@ -8841,6 +9062,12 @@ function StudyHabitTab({ t, data: habits, advice }) {
   ];
 
   return h('div', { className: 'lp-body lp-study-habits' },
+    data.practice?.attempts > 0 ? h('section', { className: 'lp-card lp-study-section' },
+      h('h2', { className: 'lp-card-title' }, t('gradeQuality')),
+      h('p', null, practiceLine(data.practice)),
+      h('div', { className: 'lp-meta' }, t('gradeGoal')),
+      h(DialogDisclosure, { title: t('gradeCourses') }, ...(data.practiceByTask || []).map((row, index) =>
+        h('div', { key: index }, h('strong', null, row.title), h('div', { className: 'lp-meta' }, practiceLine(row)))))) : null,
     h('section', { className: 'lp-card lp-study-section' },
       h('h2', { className: 'lp-card-title' }, t('habitCompletion')),
       h('dl', { className: 'lp-habit-metrics' }, metrics.map(([label, value]) =>
@@ -9073,6 +9300,7 @@ function MistakeTab(props) {
                   item.reason
                     ? h('div', { className: 'lp-card-meta lp-mistake-reason' }, `${t('mistakeReason')}: ${item.reason}`)
                     : null,
+                  item.hintLevel != null ? h('div', { className: 'lp-meta' }, t('gradeHintLevel') + ' L' + item.hintLevel) : null,
                   item.memoryTip ? h('div', { className: 'lp-card-meta lp-mistake-reason' }, item.memoryTip) : null,
                   sourceList(item, 'lp-card-meta'),
                   h('div', { className: 'lp-card-meta' }, item.createdAt ? dayKey(new Date(item.createdAt)) : ''),
@@ -9570,7 +9798,7 @@ function StudyPlanTab(props) {
     setCreateError('');
     setNewTask({
       requestId: globalThis.crypto?.randomUUID?.(), group, reloadGroups, title: '', workspacePath: '', template: 'list',
-      grading: 'neutral', dailyNew: 5, dailyReview: 10, subjectId: '', shelfIds: [], future: false, startAt: '',
+      grading: 'inherit', dailyNew: 5, dailyReview: 10, subjectId: '', shelfIds: [], future: false, startAt: '',
     });
   };
   const closeNewTask = () => { if (!creatingTask && !choosingFolder) setNewTask(null); };
@@ -9965,12 +10193,9 @@ function StudyPlanTab(props) {
           onChange: (value) => setTaskForm({ ...taskForm, template: value }),
           options: TEMPLATE_OPTIONS,
         }),
-        dialogSelect(t('studyGrading'), {
-          value: taskForm.grading,
-          onChange: (grading) => setTaskForm({ ...taskForm, grading }),
-          options: ['strict', 'neutral', 'lenient'].map((value) => ({ value, label: t('studyGrading_' + value) })),
-        }),
+        gradingFields(t, taskForm.grading, grading => setTaskForm({ ...taskForm, grading }), true, false, data.gradingDefault),
       ),
+      gradingRules(t, taskForm.grading, grading => setTaskForm({ ...taskForm, grading }), false, data.gradingDefault),
       taskGoals(taskForm, (patch) => setTaskForm({ ...taskForm, ...patch })),
       h(DialogDisclosure, { title: t('studyTaskLinks') },
         editingTask.parentGroupId ? h('label', { className: 'lp-tree-row' },
@@ -10020,11 +10245,8 @@ function StudyPlanTab(props) {
             value: newTask.template, disabled: creatingTask, options: TEMPLATE_OPTIONS,
             onChange: (template) => updateNewTask({ template }),
           }),
-          dialogSelect(t('studyGrading'), {
-            value: newTask.grading, disabled: creatingTask,
-            options: ['strict', 'neutral', 'lenient'].map((value) => ({ value, label: t('studyGrading_' + value) })),
-            onChange: (grading) => updateNewTask({ grading }),
-          })),
+          gradingFields(t, newTask.grading, grading => updateNewTask({ grading }), true, creatingTask, data.gradingDefault)),
+        gradingRules(t, newTask.grading, grading => updateNewTask({ grading }), creatingTask, data.gradingDefault),
         taskGoals(newTask, updateNewTask, creatingTask),
         h(DialogDisclosure, { title: t('studyTaskLinks') },
           taskSubject(newTask.subjectId, (subjectId) => updateNewTask({ subjectId }), creatingTask),
@@ -10574,7 +10796,7 @@ function StudyPanel(props) {
       : null,
     tab === 'external' ? h(ExternalStudyTab, { t, onReload: reloadLearning }) : null,
     settings ? h(SettingsModal, { t, settings, initialPage: 'appearance',
-      onClose: () => setSettings(null), onSaved: () => setSettings(null) }) : null,
+      onClose: () => setSettings(null), onSaved: () => { setSettings(null); reloadLearning(); } }) : null,
   );
 }
 

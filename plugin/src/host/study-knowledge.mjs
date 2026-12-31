@@ -1,3 +1,4 @@
+import { gradingDecision, pendingItems } from './study-attempts.mjs'
 // Shared SQLite study rules. Also copied into external study workspaces.
 /** Tool result kind for the item pool behind a study task. */
 function bankKind(table) {
@@ -23,14 +24,19 @@ function safeJson(text, fallback) {
   try { return JSON.parse(text) ?? fallback } catch { return fallback }
 }
 
-function dailyQuestionRows(conn, { table, tables, baseColumns, hasLearned, take, wantNew, wantReview }) {
+function dailyQuestionRows(conn, { table, tables, baseColumns, hasLearned, take, wantNew, wantReview, day }) {
+  // Prefer items which can still count today. A focused request is never
+  // reordered, and exhausted pools remain available for additional practice.
+  const rank = day && tables.includes('lp_attempts') ? `EXISTS (SELECT 1 FROM lp_attempts a
+    WHERE a.item=CAST(${table}.id AS TEXT) AND a.day=? AND
+      (a.level>0 OR json_extract(a.result,'$.alreadyCounted')=1)) ASC, ` : ''
   const fetch = (where, order, limit, alreadyPicked = []) => {
     if (limit <= 0) return []
     const exclude = alreadyPicked.map(() => '?').join(',')
     const eligible = exclude ? where + ' AND id NOT IN (' + exclude + ')' : where
     return conn
-      .prepare(`SELECT ${baseColumns} FROM ${table} WHERE ${eligible} ORDER BY ${order} LIMIT ?`)
-      .all(...alreadyPicked.map((row) => row.id), limit)
+      .prepare(`SELECT ${baseColumns} FROM ${table} WHERE ${eligible} ORDER BY ${rank}${order} LIMIT ?`)
+      .all(...alreadyPicked.map((row) => row.id), ...(rank ? [day] : []), limit)
   }
   const newRows = hasLearned
     ? fetch('proficiency < 10 AND learned = 0', 'RANDOM()', wantNew)
@@ -65,7 +71,7 @@ function requestedQuestionRows(conn, table, baseColumns, itemIds) {
   return [...new Set(itemIds)].map((id) => read.get(id)).filter(Boolean)
 }
 
-export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading, itemIds }) {
+export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading, itemIds, day, resume }) {
   const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name)
   const table = studyQuestionTable(tables)
   if (!table) throw new Error('knowledge.db needs a questions, cards or points table before questions can be asked')
@@ -79,9 +85,16 @@ export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grad
   const sourceColumn = columns.includes('source') ? 'source' : 'NULL'
   const baseColumns = `id, ${label} AS prompt, ${detail} AS answer, ${extra} AS extra, ${optionColumn} AS optionsRaw,
     proficiency, ${sourceColumn} AS source, ${hasLearned ? 'learned = 0' : '0'} AS isNew`
-  const rows = itemIds === undefined
-    ? dailyQuestionRows(conn, { table, tables, baseColumns, hasLearned, take, wantNew, wantReview })
+  let rows = itemIds === undefined
+    ? dailyQuestionRows(conn, { table, tables, baseColumns, hasLearned, take, wantNew, wantReview, day })
     : requestedQuestionRows(conn, table, baseColumns, itemIds)
+  if (resume && day && itemIds === undefined && tables.includes('lp_attempts')) {
+    const pending = pendingItems(conn, take, day)
+    if (pending.length) {
+      const resumed = requestedQuestionRows(conn, table, baseColumns, pending)
+      rows = [...resumed, ...rows.filter(row => !pending.includes(String(row.id)))].slice(0, take)
+    }
+  }
   const count = (where) => conn.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).get().n
   const poolNew = hasLearned ? count('proficiency < 10 AND learned = 0') : 0
   const poolReview = count(`proficiency < 10${hasLearned ? ' AND learned = 1' : ''}`)
@@ -105,12 +118,19 @@ export function selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grad
       isNew: Boolean(row.isNew),
       options:
         table === 'cards'
-          ? [row.answer, ...pickOptions.all(row.id, row.answer).map((entry) => entry.answer)]
+          ? shuffledOptions(row, pickOptions)
           : table === 'questions'
             ? (Array.isArray(safeJson(row.optionsRaw, [])) ? safeJson(row.optionsRaw, []) : [])
             : [],
     })),
   }
+}
+
+function shuffledOptions(row, pickOptions) {
+  const options = pickOptions.all(row.id, row.answer).map((entry) => entry.answer)
+  if (options.length === 0) return []
+  options.splice(Math.floor(Math.random() * (options.length + 1)), 0, row.answer)
+  return options
 }
 
 function applyMastery(conn, table, row, correct, hasLearned, at) {
@@ -126,10 +146,10 @@ function applyMastery(conn, table, row, correct, hasLearned, at) {
   return { next, locked }
 }
 
-export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Date()) {
-  if (!['correct', 'incorrect', 'partial'].includes(verdict)) throw new Error('invalid answer verdict')
-  const neutral = verdict === 'partial' && grading === 'neutral'
-  const correct = verdict === 'correct' || (verdict === 'partial' && grading === 'lenient')
+export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Date(), hintLevel = 0) {
+  const correct = gradingDecision(verdict, hintLevel, grading)
+  const neutral = correct === null
+  const independent = verdict === 'correct' && hintLevel === 0
   const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name)
   const table = studyQuestionTable(tables)
   if (!table) throw new Error('知识库里没有 questions、cards 或 points 表')
@@ -143,7 +163,7 @@ export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Da
     .get(itemId)
   if (!row) throw new Error(`item not found: ${itemId}`)
   const isNew = hasLearned ? Number(row.learned) === 0 : false
-  const { next, locked } = applyMastery(conn, table, row, neutral ? null : correct, hasLearned, at)
+  const { next, locked } = applyMastery(conn, table, row, correct, hasLearned && independent, at)
   // A question additionally moves the knowledge points it covers, so the
   // outline reflects what the answers showed.
   if (table === 'questions' && !neutral && tables.includes('question_points') && tables.includes('points')) {
@@ -154,7 +174,7 @@ export function scoreKnowledgeAnswer(conn, itemId, verdict, grading, at = new Da
       const readPoint = conn.prepare('SELECT id,proficiency,updated_at FROM points WHERE id=?')
       for (const link of links) {
         const point = readPoint.get(link.point_id)
-        if (point) applyMastery(conn, 'points', point, correct, pointLearned, at)
+        if (point) applyMastery(conn, 'points', point, correct, pointLearned && independent, at)
       }
     }
   }

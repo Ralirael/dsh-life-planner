@@ -27,6 +27,16 @@ function StudyHabitTab({ t, data: habits, advice }) {
     const rest = whole % 60;
     return minutes ? minutes + t('studyMinuteUnit') + (rest ? ' ' + rest + t('studySecondUnit') : '') : whole + t('studySecondUnit');
   };
+  const practiceLine = row => {
+    const pct = (n, total) => total ? Math.round(100 * n / total) + '%' : '—';
+    return [
+      t('gradePractice') + ' ' + row.attempts,
+      t('gradeIndependent') + ' ' + pct(row.independentCorrect, row.attempts - row.hinted),
+      t('gradeHinted') + ' ' + pct(row.hintedCorrect, row.hinted),
+      t('gradeDepend') + ' ' + pct(row.hinted, row.attempts),
+      t('gradeRecovered') + ' ' + row.recoveredIndependent,
+    ].join(' · ');
+  };
   const metrics = [
     [t('habitStreak'), `${data.streak || 0} ${t('habitDays')}`],
     [t('habitAvg'), duration(data.averageSeconds ?? data.averageMinutes * 60)],
@@ -34,6 +44,12 @@ function StudyHabitTab({ t, data: habits, advice }) {
   ];
 
   return h('div', { className: 'lp-body lp-study-habits' },
+    data.practice?.attempts > 0 ? h('section', { className: 'lp-card lp-study-section' },
+      h('h2', { className: 'lp-card-title' }, t('gradeQuality')),
+      h('p', null, practiceLine(data.practice)),
+      h('div', { className: 'lp-meta' }, t('gradeGoal')),
+      h(DialogDisclosure, { title: t('gradeCourses') }, ...(data.practiceByTask || []).map((row, index) =>
+        h('div', { key: index }, h('strong', null, row.title), h('div', { className: 'lp-meta' }, practiceLine(row)))))) : null,
     h('section', { className: 'lp-card lp-study-section' },
       h('h2', { className: 'lp-card-title' }, t('habitCompletion')),
       h('dl', { className: 'lp-habit-metrics' }, metrics.map(([label, value]) =>

@@ -3,11 +3,13 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { KIT, entry } from './study-workspace-protocol.mjs'
 import { isPlanningTool } from './planning-tool-names.mjs'
 import { PROFILE_TOOLS } from './study-profile.mjs'
+import { groupCourseSchema, groupCourseToolNames, manageGroupCourse } from './study-course-tools.mjs'
+import { readAgentSample } from './external-study.mjs'
 
 const sharedTools = new Set([
   'study_overview', 'study_add_subject', 'study_update_subject', 'study_add_topic', 'study_set_mastery',
   'study_plan_done', 'study_plan_today', 'study_link_materials', 'study_shelf_list', 'study_shelf_add',
-  'study_shelf_delete', 'study_time_plan', 'study_set_time_plan', 'study_template',
+  'study_shelf_delete', 'study_time_plan', 'study_set_time_plan', 'study_template', 'study_agents_md',
 ])
 const courseTools = new Set([
   'study_progress', 'study_set_summary', 'study_set_target', 'study_set_day_target', 'study_attach_shelves',
@@ -24,6 +26,8 @@ const number = { type: 'number' }
 const courseId = { ...text, description: 'Course ID from study_task_list. Required for a parent workspace unless looking up a course by path.' }
 const holder = { ...text, description: 'Course holder returned by acquire. Required for writes in a shared course.' }
 const answerFields = {
+  action: { type: 'string', enum: ['confirm','hint','previousHint','restart','submit','resumeSubmission','grade'] },
+  answerId: text, hintLevel: number, hint: text, response: text, temporaryGrading: text,
   itemId: text, verdict: { type: 'string', enum: ['correct', 'incorrect', 'partial'] }, correct: { type: 'boolean' },
   reason: text, memoryTip: text, presentedQuestion: text, sources: { type: 'array', items: { type: 'object' } },
 }
@@ -75,11 +79,11 @@ export function createExternalStudyTools(store, definitions, permission) {
   const definitionsByName = new Map(definitions.map(({ definition }) => [definition.name, definition]))
   const substitutes = {
     study_next_questions: 'Fetch or resume a course round. Pass holder, count, optional newCount/reviewCount or itemIds.',
-    study_answer: 'Pass holder, roundId, and answers (an array of real graded answers) or a single itemId and verdict.',
+    study_answer: 'Pass holder, roundId, and answers [{itemId,answerId,action,...}]. Actions: confirm, hint (hintLevel 1–4, hint), previousHint, restart after 04:00, submit (response), resumeSubmission, grade (verdict).',
     study_finish_today: 'Pass holder after acquiring the course. Finish early with the learner’s agreement.',
     study_record_sources: 'Pass holder and entries of {table,itemId,shelfId,file,pdfPage,bookPage,section}.',
     study_task_list: 'List this workspace’s task or this parent workspace’s courses.',
-    study_register_task: 'Return the task registered for this folder, or update its title, grading and default goals.',
+    study_register_task: 'Look up or update an already registered course. In a shared group, use study_group_candidates, study_group_add_course and study_group_create_course for new members.',
     study_group_create: 'Return the group already registered for this folder. A learner registers a new parent folder in Life Planner.',
     study_group_course: 'Pass a course taskId, operation and its arguments. The course’s usual lease applies.',
     study_habits: 'Return the 14-day habit summary if separately authorized for this workspace.',
@@ -96,12 +100,14 @@ export function createExternalStudyTools(store, definitions, permission) {
     if (name !== 'study_register_task') delete properties.workspacePath
     if (properties.taskId || name === 'study_register_task' || name === 'study_set_summary') properties.taskId = courseId
     if (['study_next_questions', 'study_finish_today', 'study_record_sources'].includes(name)) properties.holder = holder
-    const parameters = { type: 'object', properties, ...(required.length ? { required } : {}) }
+    const parameters = { type: 'object', properties, ...(required.length ? { required } : {}),
+      ...(schema?.additionalProperties === false ? { additionalProperties: false } : {}) }
     return { name, description: substitutes[name] || original.description, parameters }
   })
 
   const planningCatalog = definitions.filter(({ definition }) => isPlanningTool(definition.name))
     .map(({ definition: { name, description, parameters } }) => ({ name, description, parameters }))
+  const groupCatalog = groupCourseToolNames.map((name) => groupCourseSchema(name, 'external'))
 
   return async function execute(folder, name, args, scope, scopes, requestId) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be a JSON object.')
@@ -117,7 +123,9 @@ export function createExternalStudyTools(store, definitions, permission) {
             ...parameters, properties, required: parameters.required.filter((key) => key !== 'expectedRevision'),
           } }
         })
-      return { tools: [...(scopes.has('tools') ? catalog : []), ...(scopes.has('planning') ? planningCatalog : []), ...profileTools] }
+      return { tools: [...(scopes.has('tools') ? catalog : []),
+        ...(folder.groupId && scopes.has('tools') ? groupCatalog : []),
+        ...(scopes.has('planning') ? planningCatalog : []), ...profileTools] }
     }
     if (PROFILE_TOOLS.includes(name)) {
       if (scope !== 'profile') throw new Error('Enable the corresponding profile permission in Life Planner first.')
@@ -130,6 +138,11 @@ export function createExternalStudyTools(store, definitions, permission) {
       return definitionsByName.get(name).execute(args)
     }
     if (scope !== 'tools') throw new Error('This operation is outside the planning authorization.')
+    if (name === 'study_agents_md') return readAgentSample(args, folder.groupId ? 'group' : 'course')
+    if (groupCourseToolNames.includes(name)) {
+      if (!folder.groupId || !scopes.has('tools')) throw new Error('Use the authorized parent group workspace for course management.')
+      return manageGroupCourse(store, folder.groupId, name, args, 'external')
+    }
     if (name === 'study_habits') {
       const summary = permission.data(folder.id, folder.path, new Date())
       if (!summary) throw new Error('Enable habit summary sharing for this workspace first.')
@@ -184,6 +197,9 @@ export function createExternalStudyTools(store, definitions, permission) {
     const requestedPath = !requestedId && name === 'study_register_task' && args.workspacePath
       ? safeStudyPath(folder.path, args.workspacePath, { kind: 'directory' }) : null
     const task = allowedTasks.find((item) => requestedPath ? !relative(item.workspacePath, requestedPath) : item.id === requestedId)
+    if (group && !task && name === 'study_register_task') {
+      throw new Error('请先查 study_group_candidates，已有任务用 study_group_add_course 加入，新课程用 study_group_create_course。')
+    }
     if (!task || task.missing) throw new Error('Choose an available course in this shared workspace.')
     const root = realpathSync(task.workspacePath)
     if (group ? relative(group.root, resolve(root, '..')) : relative(folder.path, root)) {

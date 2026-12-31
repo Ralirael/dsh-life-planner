@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { present, lookupAttempt, updateAttempt, settle, submissionTime, countsForGoal } from './study-attempts.mjs'
 import { scoreKnowledgeAnswer, selectKnowledgeQuestions, studyQuestionTable } from './study-knowledge.mjs'
 import { KIT, entry, knowledgeFile, readGroupSettings, readWorkspaceSettings, requireHabitSummary, sourceDetails, studyDayInZone, trimText, validWeekEntry } from './study-workspace-protocol.mjs'
 import { studyToolClient } from './study-tool-client.mjs'
@@ -106,9 +107,9 @@ function transaction(run) {
   }
 }
 
-function journal(kind, data) {
+function journal(kind, data, recordedAt = at) {
   db.prepare('INSERT INTO lp_external_journal(workspace_id,at,kind,payload) VALUES (?,?,?,?)')
-    .run(settings.id, at, kind, JSON.stringify(data))
+    .run(settings.id, recordedAt, kind, JSON.stringify(data))
 }
 
 function tables() {
@@ -142,6 +143,7 @@ function progress() {
     if (studyDayInZone(new Date(row.at), settings.timeZone) !== today) continue
     if (row.kind === 'finish') { result.doneToday = true; continue }
     for (const answer of JSON.parse(row.payload).answers) {
+      if (!countsForGoal(answer)) continue
       result[answer.isNew ? 'answeredNew' : 'answeredReview']++
       if ((result.answeredNew >= target.newTarget || answer.poolNewEmpty) &&
           (result.answeredReview >= target.reviewTarget || answer.poolReviewEmpty)) result.doneToday = true
@@ -251,23 +253,45 @@ function isScheduledForLater() {
   return settings.scheduled && (!settings.scheduledAt || Date.parse(settings.scheduledAt) > now.getTime())
 }
 
+function showRound(roundId, result, all = result.questions) {
+  const safe = present(db, { grading: settings.grading, ...result }, today, settings.askGrading)
+  for (const [index, q] of result.questions.entries()) {
+    q.answerId = safe.questions[index].answerId
+    q.options = safe.questions[index].options
+  }
+  db.prepare('UPDATE lp_external_rounds SET questions=? WHERE id=?').run(JSON.stringify(all), roundId)
+  return { ...safe, roundId }
+}
+
 function nextRound(count, itemIds, mix = {}) {
   if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in Life Planner before asking questions.')
   const existing = db.prepare('SELECT id,questions FROM lp_external_rounds WHERE workspace_id=? AND finished=0').get(settings.id)
   if (existing) {
     const answered = new Set(db.prepare('SELECT item_id FROM lp_external_round_answers WHERE round_id=?').all(existing.id).map((row) => row.item_id))
-    return { roundId: existing.id, resumed: true, questions: JSON.parse(existing.questions).filter((question) => !answered.has(String(question.itemId))) }
+    const all = JSON.parse(existing.questions)
+    // A course can be detached, graded in the native host and shared again.
+    // Never assign a fresh attempt to a settled question in the old round.
+    const settled = tables().includes('lp_attempts') && db.prepare('SELECT closed FROM lp_attempts WHERE id=? AND item=?')
+    const remaining = all.filter(q => {
+      if (answered.has(String(q.itemId))) return false
+      if (!q.answerId || !settled || !settled.get(q.answerId, String(q.itemId))?.closed) return true
+      db.prepare('INSERT OR IGNORE INTO lp_external_round_answers VALUES (?,?)').run(existing.id, String(q.itemId))
+      return false
+    })
+    if (remaining.length) return showRound(existing.id, { resumed: true, questions: remaining }, all)
+    db.prepare('UPDATE lp_external_rounds SET finished=1 WHERE id=?').run(existing.id)
   }
   if (!studyQuestionTable(tables())) return { questions: [], needsMaterials: true }
   const take = Math.max(1, Math.min(20, Math.trunc(Number(count)) || 5))
   const current = status()
   const wantNew = Math.max(0, Math.min(take, Number.isInteger(mix.newCount) ? mix.newCount : current.target.newTarget - current.answeredNew))
   const wantReview = Math.max(0, Math.min(take - wantNew, Number.isInteger(mix.reviewCount) ? mix.reviewCount : current.target.reviewTarget - current.answeredReview))
-  const result = selectKnowledgeQuestions(db, { take, wantNew, wantReview, grading: settings.grading, itemIds })
+  const result = selectKnowledgeQuestions(db, { take, wantNew, wantReview, grading: settings.grading, itemIds,
+    day: today, resume: mix.newCount == null && mix.reviewCount == null })
   if (!result.questions.length) return result
   const id = randomUUID()
   db.prepare('INSERT INTO lp_external_rounds (id,workspace_id,questions) VALUES (?,?,?)').run(id, settings.id, JSON.stringify(result.questions))
-  return { ...result, roundId: id }
+  return showRound(id, result)
 }
 
 function recordSources(entries) {
@@ -297,18 +321,39 @@ function recordAnswers(roundId, input) {
   if (!Array.isArray(input) || !input.length || input.length > 20) throw new Error('Provide 1–20 graded answers')
   const questions = new Map(JSON.parse(round.questions).map((question) => [String(question.itemId), question]))
   const recorded = []
+  const results = []
   const writeAnswer = db.prepare('INSERT OR IGNORE INTO lp_external_round_answers VALUES (?,?)')
   for (const answer of input) {
     const id = String(answer?.itemId ?? '')
     const question = questions.get(id)
     if (!question) throw new Error('Answer item does not belong to this round: ' + id)
+    const token = answer.answerId ?? question.answerId
+    if (answer.answerId && question.answerId && answer.answerId !== question.answerId) throw new Error('Stale answerId')
+    if (db.prepare('SELECT 1 FROM lp_external_round_answers WHERE round_id=? AND item_id=?').get(roundId, id)) {
+      if (token) results.push(JSON.parse(lookupAttempt(db, id, token, today).result))
+      continue
+    }
+    if (round.finished || isScheduledForLater()) throw new Error('Round closed or scheduled for later')
+    const row = lookupAttempt(db, id, token, today)
+    if (answer.action && answer.action !== 'grade') {
+      const outcome = updateAttempt(db, row, today, answer, settings.grading, question, now)
+      if (answer.action === 'restart') {
+        question.answerId = outcome.answerId
+        db.prepare('UPDATE lp_external_rounds SET questions=? WHERE id=?').run(JSON.stringify([...questions.values()]), roundId)
+      }
+      results.push({ itemId: id, ...outcome })
+      continue
+    }
     const verdict = answer.verdict ?? (typeof answer.correct === 'boolean' ? (answer.correct ? 'correct' : 'incorrect') : undefined)
     if (!['correct', 'incorrect', 'partial'].includes(verdict)) throw new Error('Unknown grading verdict')
     if (!writeAnswer.run(roundId, id).changes) continue
-    if (round.finished) throw new Error('Round closed before this item was answered')
-    if (isScheduledForLater()) throw new Error('This task is scheduled for later. Start it in Life Planner before grading.')
-    const score = scoreKnowledgeAnswer(db, question.itemId, verdict, settings.grading, now)
-    const detail = { itemId: id, isNew: score.isNew, correct: score.correct, mastered: score.mastered }
+    const submitted = submissionTime(row, today, at)
+    const score = settle(db, row, submitted.day, answer, settings.grading,
+      (policy, level) => scoreKnowledgeAnswer(db, question.itemId, verdict, policy, new Date(submitted.at), level))
+    results.push(score)
+    if (row.result) continue
+    const { label, ...summary } = score
+    const detail = { ...summary, itemId: id }
     if (score.correct !== true && !score.mastered) {
       const options = (question.options || []).map((option, index) => (index + 1) + '. ' + option)
       detail.mistake = {
@@ -320,13 +365,22 @@ function recordAnswers(roundId, input) {
         sources: workspaceSources([...(question.sources || []), ...(Array.isArray(answer.sources) ? answer.sources : [])]),
       }
     }
-    recorded.push({ ...detail, poolNewEmpty: score.poolNew === 0, poolReviewEmpty: score.poolReview === 0 })
+    recorded.push({ submitted, detail: { ...detail, poolNewEmpty: score.poolNew === 0, poolReviewEmpty: score.poolReview === 0 } })
   }
-  if (recorded.length) journal('answer', { roundId, answers: recorded })
+  // A batch can straddle 04:00. The importer and offline progress both use
+  // the event timestamp to select the day's targets and completion mirror.
+  const byDay = new Map()
+  for (const { submitted, detail } of recorded) {
+    if (!byDay.has(submitted.day)) byDay.set(submitted.day, { at: submitted.at, answers: [] })
+    const batch = byDay.get(submitted.day)
+    if (submitted.at > batch.at) batch.at = submitted.at
+    batch.answers.push(detail)
+  }
+  for (const batch of byDay.values()) journal('answer', { roundId, answers: batch.answers }, batch.at)
   const count = db.prepare('SELECT count(*) AS n FROM lp_external_round_answers WHERE round_id=?').get(roundId).n
   const finished = Boolean(round.finished) || count === questions.size
   if (finished && !round.finished) db.prepare('UPDATE lp_external_rounds SET finished=1 WHERE id=?').run(roundId)
-  return { recorded: recorded.length, finished, progress: progress() }
+  return { recorded: recorded.length, results, finished, progress: progress() }
 }
 
 function endRound(roundId) {
@@ -334,6 +388,10 @@ function endRound(roundId) {
   if (!round) throw new Error('Unknown round')
   if (round.finished) return { closed: true, skipped: 0 }
   const answered = db.prepare('SELECT COUNT(*) AS n FROM lp_external_round_answers WHERE round_id=?').get(roundId).n
+  if (tables().includes('lp_attempts')) {
+    const skip = db.prepare('UPDATE lp_attempts SET closed=1 WHERE id=? AND closed=0 AND response IS NULL')
+    for (const q of JSON.parse(round.questions)) if (q.answerId) skip.run(q.answerId)
+  }
   db.prepare('UPDATE lp_external_rounds SET finished=1 WHERE id=?').run(roundId)
   return { closed: true, skipped: JSON.parse(round.questions).length - answered }
 }

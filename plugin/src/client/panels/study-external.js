@@ -1,3 +1,61 @@
+function ExternalPresetSamples({ t, samples, onClose }) {
+  const [kind, setKind] = React.useState('course');
+  const [notice, setNotice] = React.useState('');
+  const field = React.useRef(null);
+  const commandField = React.useRef(null);
+  const source = samples[kind];
+  const command = 'node .dsh-study/' + (kind === 'group' ? 'group' : 'study') + '.mjs call study_agents_md';
+  const copy = async (ref, text, copied, manual) => {
+    const current = ref.current;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (ref.current === current) setNotice(copied);
+    } catch {
+      // If the host denies clipboard access, select only the requested text.
+      if (!current || ref.current !== current) return;
+      current.focus();
+      current.select();
+      setNotice(manual);
+    }
+  };
+  const download = () => {
+    try {
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(new Blob([source, '\n'], { type: 'text/markdown;charset=utf-8' }));
+      try {
+        link.href = url;
+        link.download = 'AGENTS.' + kind + '.example.md';
+        link.click();
+        setNotice('');
+      } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    } catch { setNotice('studySampleDownloadFailed'); }
+  };
+  return h(Modal, { title: t('studyExternalSamples'), titleMeta: 'v__PLUGIN_VERSION__', wide: true, onClose },
+    h('div', { className: 'lp-tabs', role: 'group', 'aria-label': t('studyExternalSamples') },
+      ...['course', 'group'].map(key => h('button', {
+        key, type: 'button', className: 'lp-tab', 'data-active': String(kind === key), 'aria-pressed': kind === key,
+        onClick: () => { setKind(key); setNotice(''); },
+      }, t(key === 'course' ? 'studySampleCourse' : 'studySampleGroup')))),
+    h('div', { className: 'lp-meta' }, t(kind === 'course' ? 'studySampleCourseHint' : 'studySampleGroupHint')),
+    h('textarea', { key: kind, ref: field, className: 'lp-input lp-external-sample', readOnly: true, spellCheck: false,
+      'aria-label': t(kind === 'course' ? 'studySampleCourse' : 'studySampleGroup') + ' AGENTS.md', value: source }),
+    h('div', { className: 'lp-meta' }, t('studySampleUpdateHint')),
+    h('div', { className: 'lp-meta' }, t('studySampleCommandHint')),
+    h('div', { className: 'lp-external-sample-command' },
+      h('input', { key: 'cmd-' + kind, ref: commandField, className: 'lp-input', readOnly: true,
+        'aria-label': t('studySampleCommandHint'), spellCheck: false, value: command, onFocus: (e) => e.target.select() }),
+      h('button', { className: 'lp-btn-ghost', type: 'button',
+        onClick: () => copy(commandField, command, 'studySampleCommandCopied', 'studySampleManualCommand') },
+        t('studySampleCopyCommand'))),
+    h('div', { role: 'status', className: 'lp-meta lp-external-sample-status' }, notice ? t(notice) : ''),
+    h(DialogActions, null,
+      h('button', { className: 'lp-btn-ghost', type: 'button', onClick: onClose }, t('close')),
+      h('button', { className: 'lp-btn-ghost', type: 'button', onClick: download }, t('studySampleDownload')),
+      h('button', { className: 'lp-btn', type: 'button',
+        onClick: () => copy(field, source, 'studySampleCopied', 'studySampleManualCopy') }, t('studySampleCopy'))),
+  );
+}
+
 function ExternalStudyTab({ t, onReload }) {
   const [folders, setFolders] = React.useState(null);
   const [tasks, setTasks] = React.useState([]);
@@ -6,6 +64,7 @@ function ExternalStudyTab({ t, onReload }) {
   const [preview, setPreview] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [samples, setSamples] = React.useState(null);
   const longRequest = { timeout: 130000, retries: 0 };
   const fail = (reason) => setError(reason.message);
   const load = () => api('external-studies', undefined, { fresh: true }).then(setFolders).catch(fail);
@@ -23,7 +82,7 @@ function ExternalStudyTab({ t, onReload }) {
     if (busy) return;
     setBusy(true);
     setError('');
-    work().catch(fail).finally(() => setBusy(false));
+    return work().catch(fail).finally(() => setBusy(false));
   };
   const update = (patch) => {
     setPreview(null);
@@ -67,6 +126,14 @@ function ExternalStudyTab({ t, onReload }) {
     const opened = await api('external-study.open', { id: folder.id });
     if (!opened) throw new Error(t('studyExternalOpenFailed'));
   });
+  const showSamples = () => perform(async () => {
+    const next = await api('external-study.samples', undefined, { fresh: true, retries: 0 }).catch((error) => {
+      if (error.message === 'unknown method: external-study.samples' || error.message.startsWith('HTTP 404:')) return null;
+      throw error;
+    });
+    if (!next?.course || !next?.group) throw new Error(t('studySampleUnavailable'));
+    setSamples(next);
+  });
   const refreshPreset = (folder) => perform(async () => {
     const request = { path: folder.path, refreshId: folder.id, groupId: folder.groupId };
     const details = await api('external-study.preview', request);
@@ -103,6 +170,8 @@ function ExternalStudyTab({ t, onReload }) {
       h('div', { className: 'lp-group-head lp-external-head' },
         h('strong', null, t('studyTabExternal')),
         h('div', { className: 'lp-external-actions' },
+          h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy, onClick: showSamples },
+            t('studyExternalSamples')),
           h('button', { className: 'lp-btn-ghost', type: 'button', disabled: busy,
             onClick: () => perform(() => api('external-study.sync', {}).then((next) => { setFolders(next); return onReload(); })),
           }, t('studyExternalSync')),
@@ -133,7 +202,8 @@ function ExternalStudyTab({ t, onReload }) {
               }, t(folder.habitsShared ? 'studyExternalHabitsRevoke' : 'studyExternalHabitsShare')),
               (!folder.missing || folder.toolsShared) && h('button', {
                 className: 'lp-btn-ghost', type: 'button', disabled: busy,
-                onClick: () => togglePermission(folder, 'tools', folder.toolsShared, 'studyExternalToolsConfirm'),
+                onClick: () => togglePermission(folder, 'tools', folder.toolsShared,
+                  folder.groupId ? 'studyExternalGroupToolsConfirm' : 'studyExternalToolsConfirm'),
               }, t(folder.toolsShared ? 'studyExternalToolsRevoke' : 'studyExternalToolsShare')),
               (!folder.missing || folder.planningShared) && h('button', {
                 className: 'lp-btn-ghost', type: 'button', disabled: busy,
@@ -158,12 +228,14 @@ function ExternalStudyTab({ t, onReload }) {
             ),
           )),
     ),
+    samples ? h(ExternalPresetSamples, { t, samples, onClose: () => setSamples(null) }) : null,
     form ? h(Modal, { title: t(form.refreshId ? 'studyExternalRefreshPreset' : form.folder ? 'studyExternalRelocate' : form.share ? 'studyExternalShare' : 'studyExternalImport'), onClose: close },
       preview ? h('div', { className: 'lp-field' },
         h('strong', null, preview.taskTitle || preview.root),
         preview.transfer ? h('p', { className: 'lp-meta' }, t('studyExternalCopyNotice')) : null,
-        preview.needsApproval ? h('div', null,
-          h('p', { className: 'lp-meta' }, t(form.refreshId ? 'studyExternalRefreshNotice' : 'studyExternalAppendNotice')),
+        preview.needsApproval || form.refreshId ? h('div', null,
+          h('p', { className: 'lp-meta' }, t(!form.refreshId ? 'studyExternalAppendNotice'
+            : form.groupId ? 'studyGroupRefreshNotice' : 'studyExternalRefreshNotice')),
           h('pre', { className: 'lp-external-preview', tabIndex: 0 }, preview.preview),
         ) : null,
       ) : h('div', { className: 'lp-field' },
