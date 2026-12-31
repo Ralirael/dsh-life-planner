@@ -1,5 +1,6 @@
 // Zero-dependency bundler: concatenates src/client sources into plugin/client.js.
 // Order matters: shared helpers and UI primitives first, the entry object last.
+import { presets } from './src/host/study-attempts.mjs'
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -77,7 +78,7 @@ function includeModules(source, selected, displayVersion = version) {
     .join('\n'))
   if (out === source) throw new Error('Client entry is missing the /*__INCLUDES__*/ marker')
   if (!out.includes('__PLUGIN_VERSION__')) throw new Error('Version placeholder is missing from the client sources')
-  return out.replaceAll('__PLUGIN_VERSION__', displayVersion)
+  return out.replaceAll('__PLUGIN_VERSION__', displayVersion).replace('__GRADING_PRESETS__', JSON.stringify(presets)).replaceAll('\r\n', '\n')
 }
 
 export function buildPortableClient(displayVersion) {

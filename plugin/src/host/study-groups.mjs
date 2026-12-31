@@ -2,13 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, relative, sep } from 'node:path'
-import { ExternalStudyInputError, externalRulesBlock, installGroupKit, readExternalRules } from './external-study.mjs'
+import { ExternalStudyInputError, externalPresetSamples, installGroupKit, readExternalRules } from './external-study.mjs'
 import { KIT, WORKSPACE_ID, WORKSPACE_VERSION, entry, readGroupSettings, trimText, writeLocalFile } from './study-workspace-protocol.mjs'
 
 const start = '<!-- BEGIN DSH STUDY GROUP -->'
 const end = '<!-- END DSH STUDY GROUP -->'
 const rules = start + '\n' + readFileSync(new URL('../../templates/study-group.md', import.meta.url), 'utf8').trim() + '\n' + end
-const sharedRules = externalRulesBlock(readFileSync(new URL('../../templates/external-group-agent.md', import.meta.url), 'utf8'))
 
 function installRules(root) {
   const names = ['AGENTS.md']
@@ -136,6 +135,30 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     return status(id)
   }
 
+  // Removing membership preserves the original course ID, files, progress and
+  // historical selections. Only a separate, explicit delete removes the task.
+  function removeCourse(id, taskId, now = new Date()) {
+    const membership = member.get(taskId)
+    if (membership?.group_id !== id) throw new ExternalStudyInputError('这门课程不属于当前任务分组。')
+    const workspace = external.forTask(taskId)
+    if (!workspace) throw new ExternalStudyInputError('找不到课程的学习工作区。')
+    external.assertCourseIdle(taskId, Boolean(membership.dsh_only))
+    const unlink = () => {
+      const removed = db.prepare('DELETE FROM study_group_tasks WHERE group_id=? AND task_id=?').run(id, taskId)
+      if (!removed.changes) throw new ExternalStudyInputError('课程归属已变化，请刷新后再试。')
+      db.prepare('DELETE FROM study_group_days WHERE group_id=? AND task_id=? AND day>=?').run(id, taskId, studyDay(now))
+      db.prepare('DELETE FROM study_course_host_access WHERE task_id=?').run(taskId)
+      db.prepare('UPDATE study_groups SET selection_revision=selection_revision+1 WHERE id=?').run(id)
+    }
+    if (membership.dsh_only) external.detach(workspace.id, unlink, { requireIdle: true })
+    else {
+      write(unlink)
+      external.syncTask(taskId)
+    }
+    sync(now)
+    return { id: taskId, groupId: id, removed: true, deleted: false, independentExternal: !membership.dsh_only }
+  }
+
   function select(id, ids, now = new Date()) {
     requireGroup(id)
     const day = studyDay(now)
@@ -172,7 +195,11 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
   function sessionGroup(sessionId, workspacePath) {
     if (!sessionId) return null
     const existing = bySession.get(sessionId)
-    if (existing) return status(existing.id)
+    if (existing) {
+      if (workspacePath && (!isAbsolute(workspacePath) || !existsSync(workspacePath) ||
+          relative(existing.root, realpathSync(workspacePath)))) throw new Error('请从本对话绑定的任务分组目录操作。')
+      return status(existing.id)
+    }
     if (!isAbsolute(workspacePath || '') || !existsSync(workspacePath)) return null
     const root = realpathSync(workspacePath)
     const group = db.prepare('SELECT * FROM study_groups WHERE root=?').get(root)
@@ -198,6 +225,10 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
   const groupFile = [KIT, 'group.json']
   function sharePlan(input) {
     const group = requireGroup(input.groupId)
+    const refreshing = input.refreshId !== undefined
+    if (refreshing && (input.refreshId !== group.id || !group.external_share)) {
+      throw new ExternalStudyInputError('任务分组共享已变化，请从列表重新选择。')
+    }
     const root = realpathSync(group.root)
     if (relative(root, group.root) || (input.path && relative(root, realpathSync(input.path)))) {
       throw new ExternalStudyInputError('请使用任务分组的原工作区。')
@@ -208,8 +239,9 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
       throw new ExternalStudyInputError('父目录已用于另一个学习分组。')
     }
     if (!configured && entry(root, [KIT], 'directory')) throw new ExternalStudyInputError('父目录中的 .dsh-study 已被其他用途占用。')
+    const instructions = readExternalRules(root, externalPresetSamples.group)
     return { root, groupId: group.id, taskTitle: group.title, shared: Boolean(group.external_share),
-      ...readExternalRules(root, sharedRules) }
+      ...instructions, needsApproval: refreshing || instructions.needsApproval }
   }
 
   function snapshot(group, all, now) {
@@ -339,7 +371,8 @@ export function createStudyGroups(db, { write, dataDir, studyDay, tasks, externa
     installGroupKit(group.root, [], JSON.stringify(old, null, 2) + '\n')
   }
 
-  return { list, status, create, attach, courseRoot, enrollNewCourse, select, deferCourse, plannedCourses,
+  return { list, status, create, attach, removeCourse, courseRoot, enrollNewCourse, select, deferCourse, plannedCourses,
+    boundGroup: (id) => bySession.get(id)?.id,
     sessionGroup, member, setManagement, sharePlan, share, unshare, sync, externalList, refreshSharedKit,
     ownsRoot: (root) => Boolean(byRoot.get(root)), allowIndependentCourse: (id) =>
       db.prepare('UPDATE study_group_tasks SET dsh_only=0 WHERE task_id=?').run(id) }

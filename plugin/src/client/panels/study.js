@@ -141,6 +141,6 @@ function StudyPanel(props) {
       : null,
     tab === 'external' ? h(ExternalStudyTab, { t, onReload: reloadLearning }) : null,
     settings ? h(SettingsModal, { t, settings, initialPage: 'appearance',
-      onClose: () => setSettings(null), onSaved: () => setSettings(null) }) : null,
+      onClose: () => setSettings(null), onSaved: () => { setSettings(null); reloadLearning(); } }) : null,
   );
 }

@@ -18,13 +18,15 @@ import { createRequire } from 'node:module'
 import { createHash, randomUUID } from 'node:crypto'
 import { fetchCalendarContext, deepSeekAdvice } from './src/host/daily-advice.js'
 import { calendarAdvice, calendarWithWeather, mergeCalendarDays, shouldRefreshCalendar, shouldRetryWeather } from './src/host/calendar-advice.js'
+import { validPolicy, present, countsForGoal, lookupAttempt, updateAttempt } from './src/host/study-attempts.mjs'
 import { clampMastery, selectKnowledgeQuestions, studyQuestionTable } from './src/host/study-knowledge.mjs'
-import { chooseStudyFolder, createExternalStudy, ExternalStudyInputError } from './src/host/external-study.mjs'
+import { chooseStudyFolder, createExternalStudy, externalPresetSamples, readAgentSample, ExternalStudyInputError } from './src/host/external-study.mjs'
 import { createExternalStudyPermissions } from './src/host/external-study-permissions.mjs'
 import { createExternalStudyRequests } from './src/host/external-study-requests.mjs'
 import { createExternalStudyTools, safeStudyPath } from './src/host/external-study-tools.mjs'
 import { createStudyProfile, PROFILE_KINDS, StudyProfileInputError } from './src/host/study-profile.mjs'
 import { createStudyGroups } from './src/host/study-groups.mjs'
+import { groupCourseSchema, groupCourseToolNames, manageGroupCourse } from './src/host/study-course-tools.mjs'
 import { WORKSPACE_ID, sourceDetails, trimText, validStudyDate, validWeekEntry } from './src/host/study-workspace-protocol.mjs'
 import { macNotificationScript, sendWindowsToast } from './src/host/system-notifications.js'
 import { createReminderQueue, isPeriodicReminder, latestPeriodicReminder } from './src/host/reminder-queue.js'
@@ -457,6 +459,7 @@ const DEFAULT_SETTINGS = {
   panelNotify: true,
   notificationHost: 'auto',
   dailyAdvice: true,
+  gradingDefault: 'neutral', gradingPrompt: 'first',
   adviceRegion: '',
   calendarAutoRefresh: true,
   adviceRegionLocked: false,
@@ -986,6 +989,9 @@ function createStore({ backupOnOpen = true } = {}) {
   if (progressColumns.length > 0 && !progressColumns.includes('answered_review')) {
     db.exec('ALTER TABLE study_day_progress ADD COLUMN answered_review INTEGER NOT NULL DEFAULT 0')
   }
+  for (const column of ['tracked_attempts','independent_correct','hinted','hinted_correct','recovered_independent']) {
+    if (!progressColumns.includes(column)) db.exec('ALTER TABLE study_day_progress ADD COLUMN ' + column + ' INTEGER NOT NULL DEFAULT 0')
+  }
   const dayTargetColumns = db.prepare('PRAGMA table_info(study_day_targets)').all().map((column) => column.name)
   if (dayTargetColumns.length > 0 && !dayTargetColumns.includes('target_new')) {
     db.exec('ALTER TABLE study_day_targets ADD COLUMN target_new INTEGER')
@@ -1034,6 +1040,9 @@ function createStore({ backupOnOpen = true } = {}) {
     db.exec('ALTER TABLE mistakes ADD COLUMN item_id TEXT')
   }
   if (!mistakeColumns.includes('provenance')) db.exec("ALTER TABLE mistakes ADD COLUMN provenance TEXT NOT NULL DEFAULT '[]'")
+  if (!mistakeColumns.includes('attempt_id')) db.exec('ALTER TABLE mistakes ADD COLUMN attempt_id TEXT')
+  if (!mistakeColumns.includes('hint_level')) db.exec('ALTER TABLE mistakes ADD COLUMN hint_level INTEGER')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS mistake_attempt ON mistakes(task_id,attempt_id) WHERE attempt_id IS NOT NULL')
   if (!mistakeColumns.includes('memory_tip')) db.exec("ALTER TABLE mistakes ADD COLUMN memory_tip TEXT NOT NULL DEFAULT ''")
   // Mastery moved from four words to a 0-10 number.
   db.exec(
@@ -1205,6 +1214,10 @@ function createStore({ backupOnOpen = true } = {}) {
     })
   }
 
+  function policy(task) {
+    return validPolicy(task.grading) ? task.grading : readSettings().gradingDefault
+  }
+
   function requireConversationStudyTask(id) {
     const row = requireStudyTaskRow(id)
     if (studyGroups.member.get(id)) throw new Error('该任务由学习分组管理，请从分组工作区继续学习')
@@ -1216,12 +1229,28 @@ function createStore({ backupOnOpen = true } = {}) {
     return row
   }
 
-  function appendStudyProgress(taskId, day, isNew, correct) {
+  function practiceStats(rows) {
+    const total = key => rows.reduce((sum, row) => sum + row[key], 0)
+    return { attempts: total('tracked_attempts'), independentCorrect: total('independent_correct'),
+      hinted: total('hinted'), hintedCorrect: total('hinted_correct'), recoveredIndependent: total('recovered_independent') }
+  }
+
+  function appendStudyProgress(taskId, day, score) {
+    const { isNew, correct, credited, hintLevel, verdict } = score
+    // Keep legacy events out of hint statistics. Only count a successful
+    // answer, even if the pending event was written before the upgrade.
+    const tracked = typeof credited === 'boolean'
+    const count = countsForGoal(score)
     db.prepare('INSERT INTO study_day_progress (task_id,day,answered,correct,answered_new,answered_review)' +
       ' VALUES (?,?,1,?,?,?) ON CONFLICT(task_id,day) DO UPDATE SET' +
       ' answered=answered+1, correct=correct+excluded.correct,' +
       ' answered_new=answered_new+excluded.answered_new, answered_review=answered_review+excluded.answered_review')
-      .run(taskId, day, Number(correct === true), Number(isNew), Number(!isNew))
+      .run(taskId, day, Number(correct === true), Number(count && isNew), Number(count && !isNew))
+    if (tracked) db.prepare(`UPDATE study_day_progress SET tracked_attempts=tracked_attempts+1,
+      independent_correct=independent_correct+?, hinted=hinted+?, hinted_correct=hinted_correct+?,
+      recovered_independent=recovered_independent+? WHERE task_id=? AND day=?`)
+      .run(Number(hintLevel === 0 && verdict === 'correct'), Number(hintLevel > 0),
+        Number(hintLevel > 0 && verdict === 'correct'), Number(Boolean(score.recoveredIndependent)), taskId, day)
   }
 
   function syncStudyMirror(row, now) {
@@ -1365,6 +1394,8 @@ function createStore({ backupOnOpen = true } = {}) {
     const entries = []
     for (const [key, value] of Object.entries(patch || {})) {
       if (!Object.hasOwn(DEFAULT_SETTINGS, key)) continue
+      if (key === 'gradingDefault' && !validPolicy(value)) throw new Error('Invalid grading default')
+      if (key === 'gradingPrompt' && !['first','always','never'].includes(value)) throw new Error('Invalid grading prompt')
       if (key === 'adviceRegion') {
         if (typeof value === 'string') entries.push([key, value.trim().slice(0, 80)])
         continue
@@ -2277,6 +2308,7 @@ function createStore({ backupOnOpen = true } = {}) {
           reason: row.reason,
           source: row.source,
           sources: safeJson(row.provenance, []),
+          hintLevel: row.hint_level,
           memoryTip: row.memory_tip || '',
           tags: safeJson(row.tags, []),
           reviewAt: row.review_at || null,
@@ -2290,6 +2322,17 @@ function createStore({ backupOnOpen = true } = {}) {
     addMistake(input, provenance, createdAt) {
       const question = String(input.question || '').trim()
       if (!question) throw new Error('question is required')
+      let hintLevel = null
+      if (input.answerId) {
+        if (!input.taskId || input.itemId == null) throw new Error('An answerId requires taskId and itemId')
+        const prior = db.prepare('SELECT id,item_id FROM mistakes WHERE task_id=? AND attempt_id=?').get(input.taskId, input.answerId)
+        if (prior && String(prior.item_id) !== String(input.itemId)) throw new Error('Answer does not belong to this item')
+        if (prior) return { id: prior.id, repeated: true }
+        const receipt = db.prepare('SELECT result FROM native_study_answer_receipts WHERE task_id=? AND answer_id=? AND item_id=?')
+          .get(input.taskId, input.answerId, String(input.itemId))
+        if (!receipt?.result && !createdAt) throw new Error('No graded answer for this task and item')
+        hintLevel = receipt?.result ? JSON.parse(receipt.result).hintLevel : input.hintLevel
+      }
       const recorded = provenance ?? input.sources ?? (input.taskId && input.itemId ? this.studyItemSources(input.taskId, input.itemId) : [])
       const sources = sourceDetails(recorded).map((citation) => {
         const shelf = citation.shelfId ? this.shelfGet(citation.shelfId) : null
@@ -2315,7 +2358,7 @@ function createStore({ backupOnOpen = true } = {}) {
       write(() =>
         db
           .prepare(
-            'INSERT INTO mistakes (id,subject_id,topic_id,question,answer,reason,source,tags,review_at,task_id,item_id,created_at,provenance,memory_tip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO mistakes (id,subject_id,topic_id,question,answer,reason,source,tags,review_at,task_id,item_id,created_at,provenance,memory_tip,attempt_id,hint_level) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           )
           .run(
             mistake.id,
@@ -2331,7 +2374,7 @@ function createStore({ backupOnOpen = true } = {}) {
             mistake.itemId,
             mistake.createdAt,
             JSON.stringify(mistake.sources),
-            mistake.memoryTip,
+            mistake.memoryTip, input.answerId || null, hintLevel ?? null,
           ),
       )
       return mistake
@@ -2425,7 +2468,7 @@ function createStore({ backupOnOpen = true } = {}) {
             scheduled: state === 'todo',
             scheduledAt: state === 'todo' ? row.scheduled_at || null : null,
             subjectId: row.subject_id || null,
-            grading: row.grading,
+            grading: row.grading, effectiveGrading: policy(row),
             itemId: row.item_id || null,
             sessionId: row.session_id || null,
             externalWorkspaceId: workspace?.id || null,
@@ -2459,7 +2502,7 @@ function createStore({ backupOnOpen = true } = {}) {
       const grading = patch.grading ?? row.grading
       const subjectId = patch.subjectId === undefined ? row.subject_id : patch.subjectId || null
       if (subjectId && !db.prepare('SELECT 1 FROM subjects WHERE id=?').get(subjectId)) throw new Error('subject not found')
-      if (!['strict', 'neutral', 'lenient'].includes(grading)) throw new Error('invalid grading policy')
+      if (grading !== 'inherit' && !validPolicy(grading)) throw new Error('invalid grading policy')
       if (!title) throw new Error('title is required')
       if (!workspacePath) throw new Error('workspacePath is required')
       if (!isAbsolute(workspacePath)) throw new Error('workspacePath must be absolute')
@@ -2547,7 +2590,7 @@ function createStore({ backupOnOpen = true } = {}) {
 
 
 
-    deleteStudyTask(id) {
+    deleteStudyTask(id, { requireIdle = false } = {}) {
       const row = requireStudyTaskRow(id)
       externalStudy.assertTaskIdle(id)
       const workspace = externalStudy.forTask(id)
@@ -2562,7 +2605,7 @@ function createStore({ backupOnOpen = true } = {}) {
         if (row.item_id && getItem(row.item_id)) this.deleteItem(row.item_id)
         if (groupId) db.prepare('UPDATE study_groups SET selection_revision=selection_revision+1 WHERE id=?').run(groupId)
       }
-      if (workspace) externalStudy.detach(workspace.id, remove)
+      if (workspace) externalStudy.detach(workspace.id, remove, { requireIdle })
       else write(remove)
       if (groupId) studyGroups.sync()
       return { id, deleted: true }
@@ -2764,17 +2807,15 @@ function createStore({ backupOnOpen = true } = {}) {
       const wantReview = Number.isFinite(Number(mix?.reviewCount))
         ? Math.max(0, Math.min(take, Math.trunc(Number(mix.reviewCount))))
         : Math.max(0, Math.min(take - wantNew, askedReview))
-      const conn = this.openKnowledge(task, true)
-      try {
-        const result = selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading: task.grading, itemIds: mix?.itemIds })
-        for (const question of result.questions) question.answerId = randomUUID()
-        if (result.poolNew === 0 && result.poolReview === 0) {
-          try { result.finishedToday = this.finishStudyDay(taskId).doneToday } catch { result.finishedToday = false }
-        }
-        return result
-      } finally {
-        conn.close()
+      const result = nativeAnswers.transact(task, conn => {
+        const selected = selectKnowledgeQuestions(conn, { take, wantNew, wantReview, grading: policy(task), itemIds: mix?.itemIds,
+          day, resume: mix?.newCount == null && mix?.reviewCount == null })
+        return present(conn, selected, day, readSettings().gradingPrompt)
+      })
+      if (!progress.answered && result.poolNew === 0 && result.poolReview === 0) {
+        try { result.finishedToday = this.finishStudyDay(taskId).doneToday } catch { result.finishedToday = false }
       }
+      return result
     },
 
     /**
@@ -2783,11 +2824,21 @@ function createStore({ backupOnOpen = true } = {}) {
      * removes one and starts that lock. Items at 10 are mastered and stop
      * appearing. The score itself is never returned, so a reply cannot leak it.
      */
-    recordStudyAnswer(taskId, itemId, verdict, answerId) {
+    recordStudyAnswer(taskId, itemId, verdict, answerId, input = {}) {
       const task = requireConversationStudyTask(taskId)
       const now = new Date()
       const day = studyDayKey(now)
-      return nativeAnswers.record(task, itemId, verdict, answerId, now, day, this.effectiveTarget(task, day), studyTaskState(task, now) !== 'todo')
+      const active = studyTaskState(task, now) !== 'todo'
+      const grading = policy(task)
+      if (input.action && input.action !== 'grade') {
+        if (!active || !answerId) throw new Error('An active question and answerId are required')
+        return nativeAnswers.transact(task, conn => {
+          const row = lookupAttempt(conn, itemId, answerId, day)
+          const reference = ['submit','resumeSubmission'].includes(input.action) ? selectKnowledgeQuestions(conn, { itemIds: [String(itemId)] }).questions[0] : null
+          return updateAttempt(conn, row, day, input, grading, reference, now)
+        })
+      }
+      return nativeAnswers.record({ ...task, grading }, itemId, verdict, answerId, now, day, this.effectiveTarget(task, day), active, input)
     },
     recoverStudyAnswers(now) { nativeAnswers.recover(now) },
 
@@ -2878,7 +2929,7 @@ function createStore({ backupOnOpen = true } = {}) {
         const newMet = answeredNew >= goal.newTarget
         const reviewMet = answeredReview >= goal.reviewTarget
         const recorded = task.last_done_day === day || completed.has(day)
-        const tracked = recorded || answeredNew + answeredReview > 0 ||
+        const tracked = recorded || progress?.answered > 0 || answeredNew + answeredReview > 0 ||
           (day >= createdDay && goal.total > 0 && (day !== today || studyTaskState(task, now) !== 'todo'))
         history.push({
           day,
@@ -3178,7 +3229,9 @@ function createStore({ backupOnOpen = true } = {}) {
       })
     },
 
-    createStudyTask(input, groupId = null) {
+    createStudyTask(input, groupId = null, sessionId = null) {
+      if ((groupId !== null && (typeof groupId !== 'string' || !groupId.trim())) ||
+          (input.groupId != null && input.groupId !== groupId)) throw new ExternalStudyInputError('请选择正确的任务分组。')
       const title = String(input.title || '').trim()
       if (!title) throw new ExternalStudyInputError('请填写学习任务名称')
       const dailyNew = input.dailyNew ?? 5
@@ -3187,7 +3240,7 @@ function createStore({ backupOnOpen = true } = {}) {
           dailyNew + dailyReview < 1) throw new ExternalStudyInputError('每日新学和复习目标各为 0–200 项，合计至少 1 项')
       const template = normalizeTemplate(input.template ?? 'list')
       if (!['list', 'tree', 'bank', 'custom'].includes(template) ||
-          !['strict', 'neutral', 'lenient'].includes(input.grading ?? 'neutral')) throw new Error('学习模板或判分严格度无效')
+          (input.grading != null && input.grading !== 'inherit' && !validPolicy(input.grading))) throw new Error('学习模板或判分严格度无效')
       const subjectId = input.subjectId || null
       if (subjectId && !db.prepare('SELECT 1 FROM subjects WHERE id=?').get(subjectId)) throw new Error('所选科目不存在')
       const shelfIds = input.shelfIds ?? []
@@ -3223,7 +3276,7 @@ function createStore({ backupOnOpen = true } = {}) {
           }
           if (existing) throw new ExternalStudyInputError('这个目录已有关联的学习任务。请选择新的目录，或留空来创建独立工作区')
           if (studyGroups.ownsRoot(workspacePath)) throw new ExternalStudyInputError('此目录已用于任务分组，请选择其他工作区')
-          const task = this.registerStudyTask({ title, workspacePath, template, grading: input.grading, dailyNew, dailyReview })
+          const task = this.registerStudyTask({ title, workspacePath, template, grading: input.grading, dailyNew, dailyReview, sessionId })
           if (subjectId) this.linkStudySubject(subjectId, task.id, true)
           if (shelfIds.length) this.setStudyTaskMaterials(task.id, shelfIds)
           if (input.future === true) this.scheduleStudyTask(task.id, true, input.startAt)
@@ -3243,15 +3296,51 @@ function createStore({ backupOnOpen = true } = {}) {
     bindStudySession(sessionId, workspacePath) {
       if (!isAbsolute(workspacePath || '') || !existsSync(workspacePath)) return
       const task = studyTaskAtWorkspace(workspacePath)
-      if (!task || task.session_id || studyGroups.member.get(task.id)) return
+      if (!task || task.session_id || studyGroups.member.get(task.id) || studyGroups.boundGroup(sessionId)) return
       if (db.prepare('SELECT 1 FROM study_tasks WHERE session_id=?').get(sessionId)) return
       write(() => db.prepare('UPDATE study_tasks SET session_id=? WHERE id=? AND session_id IS NULL').run(sessionId, task.id))
     },
 
+    conversationTask(sessionId) {
+      return sessionId ? db.prepare('SELECT id,workspace_path FROM study_tasks WHERE session_id=?').get(sessionId) : null
+    },
+
+    registerConversationStudyTask(input, session) {
+      const sessionId = session?.id || null
+      const cwd = session?.header?.cwd || session?.cwd
+      const bound = this.conversationTask(sessionId)
+      const path = cwd || input.workspacePath || bound?.workspace_path
+      if (input.groupId || input.folderName || (sessionId && studyGroups.boundGroup(sessionId))) {
+        throw new Error('请用 study_group_create_course 新建分组课程，已有任务请用 study_group_add_course。')
+      }
+      if (!path) {
+        if (!sessionId && runtimeHost !== 'chatgpt') throw new Error('请提供学习对话的实际工作区路径。')
+        const total = Number.isInteger(input.dailyTarget) && input.dailyTarget > 0 ? input.dailyTarget : 15
+        const dailyNew = input.dailyNew ?? Math.floor(total / 3)
+        const dailyReview = input.dailyReview ?? total - Math.floor(total / 3)
+        return this.createStudyTask({ title: input.title, dailyNew, dailyReview, template: input.template,
+          grading: input.grading }, null, sessionId)
+      }
+      if (!isAbsolute(path) || !existsSync(path)) throw new Error('请提供已有的学习工作区绝对路径。')
+      const root = realpathSync(path)
+      if ((cwd && input.workspacePath && (!isAbsolute(input.workspacePath) || relativePath(root, realpathSync(input.workspacePath)))) ||
+          (bound && relativePath(root, realpathSync(bound.workspace_path)))) {
+        throw new Error('当前对话只能登记自己的学习工作区，不能以登记方式移动任务。')
+      }
+      const existing = studyTaskAtWorkspace(root)
+      if (existing?.session_id && sessionId && existing.session_id !== sessionId) throw new Error('该工作区已绑定其他学习对话。')
+      if (studyGroups.ownsRoot(root) || (!existing && studyGroups.ownsRoot(dirname(root)))) {
+        throw new Error('请从父分组用 study_group_create_course 新建课程，已有任务请用 study_group_add_course。')
+      }
+      return this.registerStudyTask({ ...input, workspacePath: root, sessionId })
+    },
+
     registerStudyTask(input) {
+      if (input.groupId != null) throw new ExternalStudyInputError('请通过分组新建课程或加入已有任务。')
       const title = String(input.title || '').trim()
       const workspacePath = String(input.workspacePath || '').trim()
       const sessionId = input.sessionId ? String(input.sessionId) : ''
+      if (sessionId && studyGroups.boundGroup(sessionId)) throw new Error('当前对话已绑定任务分组，请使用分组课程工具。')
       if (!title) throw new Error('title is required')
       if (!workspacePath) throw new Error('workspacePath is required')
       if (!isAbsolute(workspacePath)) throw new Error('workspacePath must be absolute')
@@ -3286,8 +3375,8 @@ function createStore({ backupOnOpen = true } = {}) {
         Math.min(200, Math.round(pick(input.dailyReview, hasSplitInput ? desiredTotal - dailyNew : pick(existing && existing.daily_review, desiredTotal - dailyNew)))),
       )
       const dailyTarget = Math.max(1, dailyNew + dailyReview)
-      const grading = input.grading ?? existing?.grading ?? 'neutral'
-      if (!['strict', 'neutral', 'lenient'].includes(grading)) throw new Error('invalid grading policy')
+      const grading = input.grading ?? existing?.grading ?? 'inherit'
+      if (grading !== 'inherit' && !validPolicy(grading)) throw new Error('invalid grading policy')
       if (input.itemId && !getItem(input.itemId)) throw new Error(`item not found: ${input.itemId}`)
       return write(() => {
         if (existing) {
@@ -3473,6 +3562,9 @@ function createStore({ backupOnOpen = true } = {}) {
         studyGoalDays: studyGoals.size,
         studyDoneDays: studyCompletion.size,
         completionRate: studyGoals.size ? Math.round(100 * studyCompletion.size / studyGoals.size) : 0,
+        practice: practiceStats(recentProgress),
+        practiceByTask: [...new Set(recentProgress.filter(row => row.tracked_attempts).map(row => row.task_id))]
+          .map(id => ({ title: taskRows.get(id)?.title, ...practiceStats(recentProgress.filter(row => row.task_id === id)) })),
         planningCompleted: plannedTasks.length,
         planningWithDeadline: plannedTasks.filter((row) => row.on_time !== null).length,
         planningOnTime: plannedTasks.filter((row) => row.on_time === 1).length,
@@ -3642,6 +3734,7 @@ function createStore({ backupOnOpen = true } = {}) {
           })),
         },
         habits: {
+          practice: habits.practice,
           activeDays: habits.activeDays,
           averageStudyMinutes: habits.averageMinutes,
           commonHours: habits.hours.filter((slot) => slot.seconds >= 60)
@@ -3818,6 +3911,7 @@ function createStore({ backupOnOpen = true } = {}) {
       }
       const materialsFor = (planId) => byPlan.get(planId) || []
       return {
+        gradingDefault: readSettings().gradingDefault,
         subjects: subjects.map((row) => ({
           id: row.id,
           title: row.title,
@@ -4097,6 +4191,7 @@ function createStore({ backupOnOpen = true } = {}) {
   const studyActivity = createStudyActivity(db, write, studyDayKey)
   const nativeAnswers = createNativeStudyAnswers(db, {
     write,
+    targetForDay: (task, day) => store.effectiveTarget(task, day),
     findTask: (id) => db.prepare('SELECT * FROM study_tasks WHERE id=?').get(id),
     withKnowledge(task, operation) {
       const external = externalStudy.forTask(task.id)
@@ -4116,11 +4211,11 @@ function createStore({ backupOnOpen = true } = {}) {
       if (scored.mastered && scored.correct !== null) {
         db.prepare('DELETE FROM mistakes WHERE item_id=? AND task_id=?').run(receipt.item_id, task.id)
       }
-      appendStudyProgress(task.id, day, scored.isNew, scored.correct)
+      appendStudyProgress(task.id, day, scored)
       const progress = store.dayProgress(task.id, day)
       const newDone = progress.answeredNew >= receipt.target_new || scored.poolNew === 0
       const reviewDone = progress.answeredReview >= receipt.target_review || scored.poolReview === 0
-      if (newDone && reviewDone) finishStudyDayAt(task.id, new Date(receipt.answered_at), now, day)
+      if (countsForGoal(scored) && newDone && reviewDone) finishStudyDayAt(task.id, new Date(receipt.answered_at), now, day)
       const { poolNew, poolReview, ...result } = scored
       return {
         ...result, answerId: receipt.answer_id, answeredDay: day,
@@ -4137,6 +4232,7 @@ function createStore({ backupOnOpen = true } = {}) {
     discardProfile: studyProfile.discardWorkspace,
   })
   const externalStudy = createExternalStudy(db, {
+    policy, askGrading: () => readSettings().gradingPrompt,
     groupAt: (root) => studyGroups.ownsRoot(root),
     groupOf: (taskId) => studyGroups.member.get(taskId)?.group_id,
     dshOnly: (taskId) => Boolean(studyGroups.member.get(taskId)?.dsh_only),
@@ -4158,20 +4254,20 @@ function createStore({ backupOnOpen = true } = {}) {
       const day = studyDayKey(at)
       const goal = store.effectiveTarget(task, day)
       for (const answer of answers) {
-        appendStudyProgress(id, day, answer.isNew, answer.correct)
+        appendStudyProgress(id, day, answer)
         if (answer.mastered === true) {
           db.prepare('DELETE FROM mistakes WHERE item_id=? AND task_id=?').run(answer.itemId, id)
         } else if (answer.correct !== true && trimText(answer.mistake?.question, 60000)) {
           const mistake = answer.mistake
           store.addMistake({
-            taskId: id, itemId: answer.itemId, subjectId: task.subject_id,
+            taskId: id, itemId: answer.itemId, answerId: answer.answerId, hintLevel: answer.hintLevel, subjectId: task.subject_id,
             question: trimText(mistake.question, 60000), answer: trimText(mistake.answer, 10000),
             reason: trimText(mistake.reason, 4000), memoryTip: trimText(mistake.memoryTip, 4000),
             source: trimText(mistake.source, 1000),
           }, mistake.sources, at.toISOString())
         }
         const progress = store.dayProgress(id, day)
-        if ((progress.answeredNew >= goal.newTarget || answer.poolNewEmpty === true) &&
+        if (countsForGoal(answer) && (progress.answeredNew >= goal.newTarget || answer.poolNewEmpty === true) &&
             (progress.answeredReview >= goal.reviewTarget || answer.poolReviewEmpty === true)) {
           finishStudyDayAt(id, at, now)
         }
@@ -4687,11 +4783,11 @@ function buildTools(store) {
       definition: {
         name: 'study_register_task',
         description:
-          'Register the study task that owns one conversation workspace: title, absolute workspace path, template name and optional task id. Call it when a study-mode conversation is created; the template text itself comes from study_template.',
+          'Create or update an independent study task after the learner agrees, including in a conversation without a task. Uses the actual conversation workspace when available. Use study_group_create_course or study_group_add_course for group members.',
         parameters: objectSchema(
           {
             title: { ...strings, description: 'Task title, normally the conversation title.' },
-            workspacePath: { ...strings, description: 'Absolute path of this conversation workspace.' },
+            workspacePath: { ...strings, description: 'Optional actual workspace path. If neither the host nor you have a workspace, a local folder is created.' },
             template: {
               type: 'string',
               enum: ['list', 'tree', 'bank', 'custom', 'word-bank', 'outline', 'outline-bank'],
@@ -4700,19 +4796,18 @@ function buildTools(store) {
             },
             dailyNew: { type: 'number', description: 'New items per day (0-200).' },
             dailyReview: { type: 'number', description: 'Review items per day (0-200).' },
-            grading: { type: 'string', enum: ['strict', 'neutral', 'lenient'] },
+            grading: { type: 'string', enum: ['inherit', 'strict', 'neutral', 'lenient'], description: 'Omit to keep existing settings or inherit the global default on creation.' },
             dailyTarget: {
               type: 'number',
               description: 'Total items that count as a finished day; split 1/3 new and 2/3 review when the two numbers are absent.',
             },
             itemId: { ...strings, description: 'Optional task-tree node id to mirror the title into.' },
           },
-          ['title', 'workspacePath'],
+          ['title'],
         ),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args, exec) {
-          const sessionId = exec && exec.agent && exec.agent.session ? exec.agent.session.id : undefined
-          return store.registerStudyTask({ ...args, sessionId: sessionId || args.sessionId })
+          return store.registerConversationStudyTask(args, exec?.agent?.session)
         },
       },
     },
@@ -4758,7 +4853,7 @@ function buildTools(store) {
       definition: {
         name: 'study_group_status',
         description: 'Look up and bind the parent study group for this learning conversation. The workspacePath is the current conversation workspace. Returns null when it is a regular course workspace.',
-        parameters: objectSchema({ workspacePath: strings }, ['workspacePath']),
+        parameters: objectSchema({ workspacePath: strings }),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args, exec) {
           return { group: store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath)) }
@@ -4769,24 +4864,40 @@ function buildTools(store) {
       definition: {
         name: 'study_group_create',
         description: 'Create and bind a parent study group when the learner chooses grouped study. Use the actual conversation workspace as workspacePath.',
-        parameters: objectSchema({ title: strings, workspacePath: strings }, ['title', 'workspacePath']),
+        parameters: objectSchema({ title: strings, workspacePath: strings }, ['title']),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args, exec) {
           const sessionId = exec?.agent?.session?.id
           if (!sessionId) throw new Error('需要学习模式对话')
-          const root = studyWorkspace(exec, args.workspacePath)
+          if (store.conversationTask(sessionId)) throw new Error('此对话已绑定独立学习任务，请从父工作区新建分组对话。')
+          let root = studyWorkspace(exec, args.workspacePath)
           const current = store.studyGroups.sessionGroup(sessionId, root)
           if (current) return current
+          if (!root && typeof args.title === 'string' && args.title.trim()) {
+            mkdirSync(STUDY_WORKSPACES_DIR, { recursive: true, mode: 0o700 })
+            root = join(STUDY_WORKSPACES_DIR, 'group-' + randomUUID())
+          }
           store.studyGroups.create({ title: args.title, root })
           return store.studyGroups.sessionGroup(sessionId, root)
         },
       },
     },
+    ...groupCourseToolNames.map((name) => ({
+      definition: {
+        ...groupCourseSchema(name, runtimeHost),
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute(args = {}, exec) {
+          const groupId = runtimeHost === 'chatgpt' ? args.groupId :
+            store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath))?.id
+          return manageGroupCourse(store, groupId, name, args, runtimeHost)
+        },
+      },
+    })),
     {
       definition: {
         name: 'study_group_today',
         description: 'Set the confirmed courses for today in the parent conversation, or omit taskIds to refresh and read the current group. The parent is done when these courses are each done.',
-        parameters: objectSchema({ workspacePath: strings, taskIds: { type: 'array', items: strings } }, ['workspacePath']),
+        parameters: objectSchema({ workspacePath: strings, taskIds: { type: 'array', items: strings } }),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args, exec) {
           const group = store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath))
@@ -4805,12 +4916,13 @@ function buildTools(store) {
     {
       definition: {
         name: 'study_group_course',
-        description: 'Use the course helper from the bound parent study conversation or the original conversation of a standalone task shared with external agents. Acquire a holder and reuse it for a round, then release. Pass JSON payload for add (items), pick (item ID array), and answer (graded answers).',
+        description: 'Use the course helper from the bound parent study conversation or the original shared course conversation. Acquire a holder for a round, then release. Pass an array for add (items), pick (item IDs), or answer (itemId, answerId and study_answer action per entry). Use hint before giving help, submit after a response, then grade. Keep roundId when resuming.',
         parameters: objectSchema({
           workspacePath: strings, taskId: strings, operation: { type: 'string', enum: ['status', 'acquire', 'release', 'add', 'next', 'pick', 'answer', 'end-round', 'finish'] },
           holder: strings, roundId: strings, count: { type: 'integer', minimum: 1, maximum: 20 },
+          newCount: { type: 'integer', minimum: 0, maximum: 20 }, reviewCount: { type: 'integer', minimum: 0, maximum: 20 },
           payload: { type: 'array', items: { type: ['string', 'object'] } },
-        }, ['workspacePath', 'taskId', 'operation']),
+        }, ['taskId', 'operation']),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args, exec) {
           const group = store.studyGroups.sessionGroup(exec?.agent?.session?.id, studyWorkspace(exec, args.workspacePath))
@@ -4900,11 +5012,13 @@ function buildTools(store) {
       definition: {
         name: 'study_answer',
         description:
-          'Record one graded quiz answer. Pass answerId from study_next_questions and reuse it on retries so the answer is recorded once. Pass verdict=correct, incorrect or partial. For partial answers, the task grading policy chooses the mastery adjustment. Older callers may use correct.',
+          'Use answerId from study_next_questions. action=confirm acknowledges policy (temporaryGrading for this attempt), hint saves hintLevel 1–4 and hint before showing it, previousHint only on request, restart after 04:00, submit with actual response returns reference privately. Then grade with verdict correct/partial/incorrect. Only independent correct answers count. Reuse answerId on retries.',
         parameters: objectSchema(
           {
             taskId: { ...strings, description: 'Study task id.' },
             itemId: { ...strings, description: 'Item id returned by study_next_questions.' },
+            action: { type: 'string', enum: ['confirm','hint','previousHint','restart','submit','resumeSubmission','grade'] },
+            temporaryGrading: strings, response: strings, hint: strings, hintLevel: { type: 'integer', minimum: 0, maximum: 4 },
             answerId: { ...strings, description: 'Answer identifier returned with the question. Keep it unchanged when retrying the same answer.' },
             correct: { type: 'boolean', description: 'Whether the answer was correct.' },
             verdict: { type: 'string', enum: ['correct', 'incorrect', 'partial'] },
@@ -4914,7 +5028,7 @@ function buildTools(store) {
         output: { schema: { type: 'object' }, render: renderJson },
         async execute(args) {
           const verdict = args.verdict ?? (typeof args.correct === 'boolean' ? args.correct ? 'correct' : 'incorrect' : undefined)
-          return store.recordStudyAnswer(args.taskId, args.itemId, verdict, args.answerId)
+          return store.recordStudyAnswer(args.taskId, args.itemId, verdict, args.answerId, args)
         },
       },
     },
@@ -5078,7 +5192,7 @@ function buildTools(store) {
       definition: {
         name: 'study_habits',
         description:
-          'Read the last 14 days of study time (minutes per day, segments, streak, completion rate) so advice about when and how long to study is grounded in real usage.',
+          'Read unassisted/assisted performance and the last 14 days of study time (minutes per day, segments, streak, completion rate) so advice about when and how long to study is grounded in real usage.',
         parameters: objectSchema({}, []),
         output: { schema: { type: 'object' }, render: renderJson },
         async execute() {
@@ -5157,6 +5271,28 @@ function buildTools(store) {
     },
     {
       definition: {
+        name: 'study_agents_md',
+        description: 'Read the installed Life Planner AGENTS.md example for a course or task group, with both preset markers. Auto uses the current parent group when known and otherwise returns the course example. This only returns bundled text. It cannot read or change workspace files. Use when the learner asks about the preset.',
+        parameters: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            kind: { type: 'string', enum: ['auto', 'course', 'group'], description: 'Optional sample type. Defaults to auto.' },
+            ifRevision: { type: 'string', pattern: '^[a-fA-F0-9]{64}$', description: 'Optional revision from the last result. If unchanged, the content is omitted.' },
+          },
+        },
+        output: { schema: { type: 'object' }, render: renderJson },
+        async execute(args, exec) {
+          const session = exec?.agent?.session
+          const cwd = studyWorkspace(exec)
+          // Never call sessionGroup for a read: it can bind a new conversation.
+          const parent = (session?.id && store.studyGroups.boundGroup(session.id)) ||
+            (typeof cwd === 'string' && isAbsolute(cwd) && store.studyGroups.ownsRoot(resolve(cwd)))
+          return readAgentSample(args, parent ? 'group' : 'course')
+        },
+      },
+    },
+    {
+      definition: {
         name: 'study_template',
         description:
           'Return the text of a built-in knowledge template: list (cards), tree (points), bank (question bank + tree), custom, ingest, teaching. Legacy ids word-bank/outline/outline-bank still work. Use this instead of reading files from the plugin directory.',
@@ -5225,6 +5361,7 @@ function buildTools(store) {
             question: { ...strings, description: 'The question or prompt.' },
             answer: { ...strings, description: 'The correct answer.' },
             reason: { ...strings, description: 'Why it went wrong.' },
+            answerId: { ...strings, description: 'Reuse the graded answerId to attach hints and prevent duplicate mistakes.' },
             memoryTip: { ...strings, description: 'Concise correction, contrast, and a retrieval prompt for later review.' },
             source: { ...strings, description: 'Where it came from, e.g. a workbook and page.' },
             sources: { type: 'array', maxItems: 12, items: objectSchema({
@@ -5585,6 +5722,7 @@ export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dsh
   const updateSettings = (patch) => {
     const previous = store.readSettings()
     const next = store.saveSettings(patch)
+    if (previous.gradingDefault !== next.gradingDefault || previous.gradingPrompt !== next.gradingPrompt) store.syncExternalStudies(new Date())
     applySettingsEffects(previous, next)
     return next
   }
@@ -5668,7 +5806,7 @@ export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dsh
     if (!planning && !study && !DEV) continue
     const canUse = (agent) => planning ? enabledFor(agent) : study && runtimeConfig.studyMode && studyPresetAgent(agent)
     const runTool = (args, exec) => {
-      return /^(?:read_|get_|list_)|^(?:study_(?:task_list|overview|progress|habits|shelf_list|profile_read|read_file))$/.test(name)
+      return /^(?:read_|get_|list_)|^(?:study_(?:task_list|overview|progress|habits|shelf_list|profile_read|read_file|agents_md))$/.test(name)
         ? execute(args, exec) : withWrite(() => execute(args, exec))
     }
     if (host === 'chatgpt' && registerDesktopTool) {
@@ -5682,8 +5820,7 @@ export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dsh
     ctx.effect(() => ctx.tools.register(definition, { when: ({ agent }) => canUse(agent) }))
   }
 
-  // A study-mode session gets a default entry immediately, so the page shows it
-  // before the model has said anything; deleting the session removes it again.
+  // A new study session may bind an existing folder. Registration is explicit.
   const sessionInfo = (agent) => {
     const session = agent && agent.session
     if (!session) return null
@@ -5772,6 +5909,7 @@ export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dsh
               'study-time': { weekStart: '', days: [] },
               'study-profile': null,
               'external-studies': [],
+              'external-study.samples': null,
             }
             // Reads stay quiet so the page can render its empty state; writes
             // must fail loudly or the client would treat them as successful.
@@ -5849,6 +5987,10 @@ export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dsh
             if (req.method === 'GET' && method === 'study-groups') {
               store.studyGroups.sync()
               writeJson(res, 200, { ok: true, data: store.studyGroups.list() })
+              return
+            }
+            if (req.method === 'GET' && method === 'external-study.samples') {
+              writeJson(res, 200, { ok: true, data: externalPresetSamples })
               return
             }
             if (req.method === 'GET' && method === 'external-studies') {
@@ -6113,7 +6255,7 @@ export function activatePlanner(ctx, config = {}, { host = 'dsh', localRoot, dsh
                 return
               }
               case 'studytask.create': {
-                writeJson(res, 200, { ok: true, data: store.createStudyTask(body) })
+                writeJson(res, 200, { ok: true, data: store.createStudyTask(body, body.groupId ?? null) })
                 return
               }
               case 'studytask.schedule': {

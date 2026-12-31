@@ -48,7 +48,7 @@
 
 | 事件 | 变化 |
 |---|---|
-| 答对 | +1 |
+| 独立答对 | +1 |
 | 答错 | -1，并记入错题 |
 | 部分正确 | 严格判错、适中只计练习量、宽松判对 |
 | 初始 | **新条目 4** |
@@ -57,6 +57,12 @@
 
 用 `study_answer` 的 `verdict` 参数报告真实答题情况，并传入取题时返回的 `answerId`。宿主按任务的 `grading` 策略更新熟练度。重试同一次答案时沿用同一个编号和判定。
 **不要**在对话里说"熟练度 4→5"或显示任何分数。
+
+通过 study_answer 传以下 action，study_mistake_add 复用 answerId。
+
+学习日按本机凌晨 04:00 划分，启动时说明刷新时间、课程判题策略和每日目标只计独立完全答对（每题每天一次）。取题返回 confirmGrading=true 时先询问用户是否沿用策略，确认后用 action=confirm；临时调整用 temporaryGrading（lenient/neutral/strict），同一轮按题分别确认，不改变课程默认值。rules 依次是 L1/L2/L3/L4/部分正确，+ 判对、0 不调整、- 判错，重叠取更严格者。
+先保存每题原 itemId、answerId。给任何提示前用 action=hint 提交 hintLevel 与 hint 原文（L1 方向、L2 关键步骤、L3 部分答案、L4 完整解法），包括主动给出的提示。提示本身不结算。交接仅展示完整题干和选项，不透露原提示、答案或解析。按用户要求才用 previousHint。切换 Agent、结束题组或重开会话都不能清除当天提示。canRestart=true 时可让用户选择继续或 action=restart 重新独立作答，后者改用返回的新 answerId。
+收到真实作答才用 action=submit 和 response（仅填本题作答，不附聊天记录）取得批改参考。首次提交锁定学习日和判题策略，跨过凌晨 04:00 后仍按原提交结算。若 hasResponse=true，直接用 action=resumeSubmission 接续批改，不再确认策略或重复提交。只对已提交的题调用 action=grade，按实际情况给 verdict，重试沿用原编号。分别说明答题表现、提示影响和 credited，有提示、部分答对、答错均不计每日目标。不展示熟练度数值。
 
 ## 5. 完成与同步
 

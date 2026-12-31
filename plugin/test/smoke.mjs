@@ -15,6 +15,7 @@ import { PassThrough } from 'node:stream'
 import { calendarWithWeather, shouldRefreshCalendar, shouldRetryWeather } from '../src/host/calendar-advice.js'
 import { macNotificationScript, sendWindowsToast } from '../src/host/system-notifications.js'
 import { latestPeriodicReminder } from '../src/host/reminder-queue.js'
+import { checkCourseManagement } from './study-course-management.mjs'
 
 const home = await mkdtemp(join(process.env.LIFE_PLANNER_TEST_ROOT || tmpdir(), 'life-planner-smoke-'))
 process.env.DSH_HOME = home
@@ -134,7 +135,10 @@ const call = async (name, args) => clone(await tools.get(name).definition.execut
 
 const gate = (name, sessionId) => tools.get(name).options.when({ agent: { id: sessionId } })
 
-assert(tools.size === 50, `expected 50 registered tools in the test harness, got ${tools.size}`)
+const courseManagementTools = ['study_group_candidates', 'study_group_create_course', 'study_group_add_course',
+  'study_group_remove_course', 'study_group_delete_course']
+assert(tools.size === 56 && tools.has('study_agents_md') && courseManagementTools.every((name) => tools.has(name)),
+  `expected 56 registered tools including course management and preset samples, got ${tools.size}`)
 assert(tools.has('item_add') && tools.has('planner_overview') && tools.has('study_answer'), 'key tools are registered')
 assert(gate('item_add', 'session-a') === false, 'gate is closed before the session switch is on')
 assert(gate('item_add', 'planner-test'), 'an existing ordinary conversation keeps its previous planning authorization')
@@ -1259,12 +1263,25 @@ assert(progressBefore.history.every((entry, index) => index === 0 || progressBef
 assert(progressBefore.trackedDays === 1 && progressBefore.history.slice(0, -1).every((entry) => !entry.tracked),
   'days before task registration do not count as failures')
 
+await request('POST', '/life-planner/api/settings.save', { patch: { gradingDefault: 'custom:+-0--', gradingPrompt: 'never' } })
+await request('POST', '/life-planner/api/studytask.update', { id: learnTask.id, patch: { grading: 'inherit' } })
+const policyProbe = await call('study_next_questions', { taskId: learnTask.id, count: 1 })
+assert(policyProbe.grading === 'custom:+-0--' && !policyProbe.confirmGrading, 'inherited custom policy and disabled prompt reach the native tool')
+await request('POST', '/life-planner/api/settings.save', { patch: { gradingDefault: 'neutral', gradingPrompt: 'first' } })
 const quiz = await call('study_next_questions', { taskId: learnTask.id, count: 5 })
 const newItem = quiz.questions.find((entry) => entry.itemId === 'new-1')
 const zeroItem = quiz.questions.find((entry) => entry.itemId === 'zero-1')
 assert(Boolean(newItem && newItem.isNew), 'an unlearned entry is offered as new content')
 assert(Boolean(zeroItem), 'a zero-proficiency entry is still asked every day')
 
+assert(quiz.confirmGrading && quiz.resetsAt === '04:00' && !('answer' in newItem) && !('extra' in newItem),
+  'native question withholds reference, includes study boundary and confirmation')
+const nativeAttempt = { taskId: learnTask.id, itemId: newItem.itemId, answerId: newItem.answerId }
+await call('study_answer', { ...nativeAttempt, action: 'confirm' })
+const submittedReference = await call('study_answer', { ...nativeAttempt, action: 'submit', response: 'fixture answer' })
+const resumedQuiz = await call('study_next_questions', { taskId: learnTask.id, count: 1 })
+assert(submittedReference.answer && !resumedQuiz.confirmGrading && resumedQuiz.questions[0].answerId === newItem.answerId &&
+  resumedQuiz.questions[0].hasResponse && !('answer' in resumedQuiz.questions[0]), 'native clients recover the same pending submission without a spoiler')
 const zeroAnswer = await call('study_answer', { taskId: learnTask.id, itemId: 'zero-1', correct: true })
 assert(zeroAnswer.locked === true, 'a zero-proficiency entry reports the three-day scoring lock')
 const zeroDb = new LearnDb(join(learnSpace, 'learning', 'knowledge.db'), { readOnly: true })
@@ -1273,7 +1290,7 @@ zeroDb.close()
 assert(Number(zeroRow.proficiency) === 0, 'a locked correct answer does not raise the score')
 assert(Number(zeroRow.learned) === 1, 'answering marks the entry as learned')
 
-const newAnswer = await call('study_answer', { taskId: learnTask.id, itemId: 'new-1', correct: true })
+const newAnswer = await call('study_answer', { ...nativeAttempt, action: 'grade', verdict: 'correct' })
 assert(newAnswer.isNew === true && newAnswer.locked !== true, 'a new entry scores normally on first answer')
 const afterDb = new LearnDb(join(learnSpace, 'learning', 'knowledge.db'), { readOnly: true })
 const afterRow = afterDb.prepare('SELECT proficiency, learned FROM cards WHERE id=?').get('new-1')
@@ -1574,6 +1591,7 @@ assert((await get('study-tasks')).json.data.find((row) => row.id === bankTask.id
 assert((await get('notifications')).json.data.filter((entry) => entry.kind === 'study' && entry.itemId === bankTask.itemId).length === 1,
   'a scheduled task enqueues one start notification even when no panel is open')
 
+await call('study_next_questions', { taskId: bankTask.id, itemIds: ['q1'] })
 const partial = await call('study_answer', { taskId: bankTask.id, itemId: 'q1', verdict: 'partial' })
 assert(partial.correct === null && partial.grading === 'neutral', 'partial answers default to a neutral judgement')
 const score = () => {
@@ -1583,9 +1601,11 @@ const score = () => {
 }
 assert(score() === 5, 'neutral grading keeps mastery unchanged')
 await post('studytask.update', { id: bankTask.id, patch: { grading: 'strict' } })
+await call('study_next_questions', { taskId: bankTask.id, itemIds: ['q1'] })
 assert((await call('study_answer', { taskId: bankTask.id, itemId: 'q1', verdict: 'partial' })).correct === false && score() === 4,
   'strict grading subtracts mastery on partial answers')
 await post('studytask.update', { id: bankTask.id, patch: { grading: 'lenient' } })
+await call('study_next_questions', { taskId: bankTask.id, itemIds: ['q1'] })
 assert((await call('study_answer', { taskId: bankTask.id, itemId: 'q1', verdict: 'partial' })).correct === true && score() === 5,
   'lenient grading adds mastery on partial answers')
 
@@ -1778,6 +1798,29 @@ const { readFile: readExternalFile, writeFile: writeExternalFile, rename: rename
 const { spawnSync: runExternalNode, spawn: startExternalNode } = await import('node:child_process')
 const { studyDayInZone } = await import('../src/host/study-workspace-protocol.mjs')
 const originalRules = '# Existing project rules\r\n\r\nPreserve this text.\r\n'
+const samples = (await get('external-study.samples')).json.data
+const packagedSample = async (file) => (await readExternalFile(new URL('../templates/' + file, import.meta.url), 'utf8')).trim()
+assert(Object.keys(samples).sort().join(',') === 'course,group' &&
+  samples.course === await packagedSample('external-agent.md') &&
+  samples.group === await packagedSample('external-group-agent.md') &&
+  Object.values(samples).every(text => text.startsWith('<!-- BEGIN DSH LEARNING PRESET -->') &&
+    text.endsWith('<!-- END DSH LEARNING PRESET -->') && text.split('DSH LEARNING PRESET').length === 3 &&
+    text.includes('action=submit') && text.includes('action=grade')),
+  'both standalone samples come directly from the packaged Markdown with a single pair of markers')
+const getAgentSample = tools.get('study_agents_md').definition.execute
+const courseSample = await call('study_agents_md')
+const groupSample = await call('study_agents_md', { kind: 'group', ifRevision: courseSample.revision })
+assert(courseSample.kind === 'course' && courseSample.content === samples.course && !courseSample.unchanged &&
+  groupSample.kind === 'group' && groupSample.content === samples.group && !groupSample.unchanged &&
+  /^[a-f0-9]{64}$/.test(groupSample.revision) && courseSample.revision !== groupSample.revision,
+  'an unbound study session can read the same two complete preset blocks as the panel')
+const sameSample = await call('study_agents_md', { kind: 'auto', ifRevision: courseSample.revision })
+assert(sameSample.unchanged && sameSample.revision === courseSample.revision && !('content' in sameSample),
+  'a matching revision avoids downloading the same instructions again')
+for (const args of [{ kind: null }, { kind: '../AGENTS.md' }, { kind: '__proto__' }, { path: 'AGENTS.md' }, { ifRevision: 12 }]) {
+  await rejects(() => call('study_agents_md', args), /请选择|只接受|ifRevision/)
+}
+await rejects(() => getAgentSample({}, { agent: { session: { id: 'ordinary' } } }), /学习模式/)
 await writeExternalFile(join(workspaceRoot, 'AGENTS.md'), originalRules)
 await writeExternalFile(join(workspaceRoot, 'AGENTS.override.md'), '# Existing Codex override\n')
 await writeExternalFile(join(oldWorkspaceRoot, 'learning', 'materials', 'fixture.txt'), 'Isolated study fixture')
@@ -1844,6 +1887,11 @@ assert(externalTool(workspaceRoot, ['answer', openedRound.roundId, '-'], selecti
 const beforeExternalSync = (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id)
 assert(beforeExternalSync.answeredReview === 1 && beforeExternalSync.answeredNew === 0, 'the external helper can record with no host connection')
 await post('external-study.sync', {})
+await post('external-study.sync', {})
+const partialTask = (await get('study-tasks')).json.data.find(row => row.id === oldTask.id)
+assert(!partialTask.doneToday && partialTask.answeredNew === 0, 'partial answer never credits the daily goal')
+const retryRound = externalTool(workspaceRoot, ['pick', '-'], ['new-question'])
+externalTool(workspaceRoot, ['answer', retryRound.roundId, '-'], [{ itemId: 'new-question', verdict: 'correct' }])
 await post('external-study.sync', {})
 const externalIndex = (await get('external-studies')).json.data.find((row) => row.id === registeredExternal.id)
 const externalTask = (await get('study-tasks')).json.data.find((row) => row.id === oldTask.id)
@@ -1922,6 +1970,15 @@ const resumedLesson = externalTool(freshWorkspace, ['pick', '-'], [newCard.ids[0
 assert(part.recorded === 1 && !part.finished && resumedLesson.roundId === lessonRound.roundId && resumedLesson.resumed &&
   resumedLesson.questions.length === 1 && resumedLesson.questions[0].itemId === lessonIds[1],
   'a different requested topic resumes only the unanswered item of an existing lesson')
+const lessonPending = resumedLesson.questions[0]
+const sendAction = (action, fields = {}) => externalTool(freshWorkspace, ['answer', lessonRound.roundId, '-'],
+  [{ itemId: lessonPending.itemId, answerId: lessonPending.answerId, action, ...fields }])
+assert(sendAction('hint', { hintLevel: 2, hint: 'synthetic clue' }).recorded === 0,
+  'offline hints do not submit grades')
+const resumedHint = externalTool(freshWorkspace, ['next', '1']).questions[0]
+assert(resumedHint.hintLevel === 2 && resumedHint.answerId === lessonPending.answerId &&
+  !('hint' in resumedHint) && !('answer' in resumedHint) && !('extra' in resumedHint) &&
+  sendAction('previousHint').results[0].hint === 'synthetic clue', 'handoff keeps the hint level and hides the text by default')
 const agentsPath = join(freshWorkspace, 'AGENTS.md')
 const kitPath = join(freshWorkspace, '.dsh-study', 'study.mjs')
 const lessonDbPath = join(freshWorkspace, 'learning', 'knowledge.db')
@@ -1932,6 +1989,8 @@ const configPath = join(freshWorkspace, '.dsh-study', 'workspace.json')
 const savedConfig = await readExternalFile(configPath)
 const upgrade = { path: freshWorkspace, refreshId: freshImport.json.data.id }
 const upgradePreview = (await post('external-study.preview', upgrade)).json.data
+assert(upgradePreview.preview === 'AGENTS.md\n\n' + samples.course,
+  'the single-course example exactly matches the managed block in an update preview')
 assert(upgradePreview.needsApproval && upgradePreview.preview.includes('study.mjs pick') &&
   (await post('external-study.attach', { ...upgrade, revision: upgradePreview.revision })).status === 400,
   'updating a registered preset shows the new instructions before applying')
@@ -1966,6 +2025,21 @@ const ended = externalTool(freshWorkspace, ['end-round', lessonRound.roundId])
 assert(ended.skipped === 1 && externalTool(freshWorkspace, ['status']).pendingEvents === 0 &&
   externalTool(freshWorkspace, ['pick', '-'], [newCard.ids[0]]).roundId !== lessonRound.roundId,
   'ending a round closes only the remaining questions without creating progress')
+const replacementRound = externalTool(freshWorkspace, ['next','1'])
+externalTool(freshWorkspace, ['end-round', replacementRound.roundId])
+const reissued = externalTool(freshWorkspace, ['pick','-'], [lessonPending.itemId])
+assert(reissued.questions[0].hintLevel === 2, 'ending a round does not clear a same-day hint')
+const assistedInput = [{ itemId: lessonPending.itemId, answerId: reissued.questions[0].answerId, verdict: 'correct', hintLevel: 0 }]
+const submitAssisted = () => externalTool(freshWorkspace, ['answer', reissued.roundId, '-'], assistedInput)
+const gradedOnce = submitAssisted()
+const repeatedGrade = submitAssisted()
+assert(gradedOnce.results[0].correct === null && !gradedOnce.results[0].credited && gradedOnce.progress.answeredNew === 2 &&
+  repeatedGrade.recorded === 0 && repeatedGrade.results[0].answerId === gradedOnce.results[0].answerId,
+  'assisted success preserves mastery and cannot be regraded by another agent')
+await post('external-study.sync', {})
+assert((await get('habits')).json.data.practice.hintedCorrect >= 1 &&
+  (await get('mistakes')).json.data.some(row => row.itemId === lessonPending.itemId && row.hintLevel === 2),
+  'assisted activity reaches habit statistics and hint labels on mistakes')
 const restDay = (await get('study-time')).json.data.days.find((row) => row.planned === null).day
 externalTool(freshWorkspace, ['week', '-'], [{ day: restDay, minutes: 0 }])
 await post('external-study.sync', {})
@@ -1979,6 +2053,11 @@ earlierBank.exec(`
   INSERT INTO points VALUES ('legacy','ch-a','Same term','A legacy explanation',7,NULL);
 `)
 earlierBank.close()
+const replayExternal = await call('study_answer', { taskId: oldTask.id, itemId: 'new-question',
+  answerId: retryRound.questions[0].answerId, verdict: 'correct' })
+assert(replayExternal.answerId === retryRound.questions[0].answerId &&
+  (await get('study-tasks')).json.data.find(row => row.id === oldTask.id).answeredToday === detachedTask.answeredToday,
+  'a detached workspace cannot re-import an existing external grade through the native path')
 const reattach = { path: workspaceMoved, taskId: oldTask.id }
 const reattachPreview = (await post('external-study.preview', reattach)).json.data
 assert((await post('external-study.attach', { ...reattach, revision: reattachPreview.revision })).status === 200,
@@ -2090,7 +2169,15 @@ assert(migrated.id === course.id && migrated.workspacePath === join(groupRoot, '
   existsSync(join(courseRoot, 'handout.txt')) && existsSync(join(groupRoot, 'AGENTS.md')),
   'group migration copies complete course content and keeps the same task and backup')
 const parentExec = { agent: { session: { id: 'parent-group', preset: 'study-teach' } } }
+const sampleOnly = await getAgentSample({}, { agent: { session: {
+  id: 'sample-only', preset: 'study-teach', header: { cwd: groupRoot },
+} } })
+assert(sampleOnly.content === samples.group && !(await get('study-groups')).json.data.find((g) => g.id === parent.id).sessionId,
+  'automatic sample selection recognizes the group folder without binding the conversation')
 const boundGroup = await tools.get('study_group_status').definition.execute({ workspacePath: groupRoot }, parentExec)
+assert((await getAgentSample({}, parentExec)).kind === 'group' &&
+  (await getAgentSample({ kind: 'course' }, parentExec)).content === samples.course,
+  'a bound parent gets the group example by default and can request the course example')
 assert(boundGroup.group.id === parent.id && boundGroup.group.sessionId === 'parent-group',
   'an existing learning preset session can bind a parent folder')
 const kit = join(migrated.workspacePath, '.dsh-study', 'study.mjs')
@@ -2230,6 +2317,31 @@ const sharedGroup = await post('external-study.attach', { ...shareGroupForm, rev
 assert(sharedGroup.status === 200 && (await get('external-studies')).json.data.some((row) => row.groupId === parent.id) &&
   !(await get('external-studies')).json.data.some((row) => row.taskId === nestedTask.id),
   'sharing a parent shows the group and keeps its default courses attached only through the parent: ' + (sharedGroup.json.error || ''))
+const parentRulesPath = join(groupRoot, 'AGENTS.md')
+const parentBefore = await readExternalFile(parentRulesPath, 'utf8')
+assert(parentBefore.includes(samples.group) && parentBefore.includes('<!-- BEGIN DSH STUDY GROUP -->'),
+  'the shared group example matches installation and is separate from the base group instructions')
+const groupUpgrade = { groupId: parent.id, path: groupRoot, refreshId: sharedGroup.json.data.id }
+const presetLocalNotes = '### 本机补充说明\r\n\r\nPersonal fixture line.'
+const oldPreset = '<!-- BEGIN DSH LEARNING PRESET -->\nprevious group instructions\n' + presetLocalNotes + '\r\n<!-- END DSH LEARNING PRESET -->'
+const editedParent = parentBefore.replace(samples.group, oldPreset) + '\n# Local end note\n'
+await writeExternalFile(parentRulesPath, editedParent)
+const groupUpgradePreview = (await post('external-study.preview', groupUpgrade)).json.data
+assert(groupUpgradePreview.needsApproval && groupUpgradePreview.preview === 'AGENTS.md\n\n' + samples.group &&
+  (await post('external-study.attach', { ...groupUpgrade, revision: groupUpgradePreview.revision })).status === 400 &&
+  await readExternalFile(parentRulesPath, 'utf8') === editedParent,
+  'refreshing a group always shows the new instructions and requires confirmation')
+assert((await post('external-study.preview', { ...groupUpgrade, refreshId: 'different' })).status === 400 &&
+  JSON.stringify((await get('external-study.samples')).json.data) === JSON.stringify(samples),
+  'an invalid group refresh cannot change the link and samples never include local text')
+const groupUpgradeResult = await post('external-study.attach', { ...groupUpgrade, revision: groupUpgradePreview.revision, append: true })
+const expectedParent = parentBefore.replace(samples.group, samples.group + '\n\n' + presetLocalNotes) + '\n# Local end note\n'
+assert(groupUpgradeResult.status === 200 && await readExternalFile(parentRulesPath, 'utf8') === expectedParent,
+  'group updates preserve group instructions and local notes, moving legacy supplements outside the managed block')
+const repeatGroupPreview = (await post('external-study.preview', groupUpgrade)).json.data
+assert((await post('external-study.attach', { ...groupUpgrade, revision: repeatGroupPreview.revision, append: true })).status === 200 &&
+  await readExternalFile(parentRulesPath, 'utf8') === expectedParent,
+  'a second update does not duplicate managed instructions or notes')
 const { randomUUID: makeCourseRequestId } = await import('node:crypto')
 const groupCourseInput = { groupId: parent.id, title: 'New planned course', future: true, requestId: makeCourseRequestId() }
 const groupCourse = await post('study-group.course.create', groupCourseInput)
@@ -2353,7 +2465,7 @@ const newCourseLease = groupExternal(['course', sharedBeforeGrouping.id, 'acquir
 assert(newCourseLease && newCourseLease !== oldCourseLease, 'a shared group can take over from the retired standalone folder immediately')
 groupExternal(['course', sharedBeforeGrouping.id, 'release'], undefined, newCourseLease)
 const requestTool = async (root, script, name, payload) => {
-  const args = name === 'tools' ? ['tools'] : ['call', name, '-']
+  const args = name === 'tools' ? ['tools'] : ['call', name, ...(payload === undefined ? [] : ['-'])]
   const child = startExternalNode(process.execPath, [script, ...args], { cwd: root, windowsHide: true })
   let stdout = '', stderr = ''
   child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk })
@@ -2376,6 +2488,7 @@ const requestTool = async (root, script, name, payload) => {
   return JSON.parse(stdout)
 }
 const externalPermissions = (id, capability, enabled = true) => post('external-study.permissions', { id, capability, enabled })
+await checkCourseManagement({ home, tools, post, get, requestTool, assert, courseManagementTools })
 const profileView = async () => (await get('study-profile')).json.data
 const profilePermission = (consumer, kind, enabled = true) => post('study-profile.permission', { consumer, kind, enabled })
 const externalProfile = (kind, access, enabled = true) => post('study-profile.external', { id: parent.id, kind, access, enabled })
@@ -2688,10 +2801,21 @@ const badImage = JSON.parse(JSON.stringify(backup))
 badImage.assets[Object.keys(badImage.assets)[0]] = Buffer.from('bad image').toString('base64')
 assert((await restoreRequest('POST', 'import', { payload: badImage })).status >= 400 &&
   (await restoreRequest('GET', 'snapshot')).json.data.items.length === 0, 'a bad backup asset cannot partially import records')
-const recovered = await restoreRequest('POST', 'import', { payload: backup })
+const mixedBackup = structuredClone(backup)
+const legacyProgress = mixedBackup.tables.study_day_progress[0]
+for (const key of ['tracked_attempts', 'independent_correct', 'hinted', 'hinted_correct', 'recovered_independent']) delete legacyProgress[key]
+const legacyMistake = mixedBackup.tables.mistakes[0]
+delete legacyMistake.hint_level
+delete legacyMistake.attempt_id
+const recovered = await restoreRequest('POST', 'import', { payload: mixedBackup })
 assert(recovered.status === 200 && recovered.json.data.restored > 0 && recovered.json.data.added === backup.items.length,
   'restoring the backup into an empty plugin database adds tasks and study records')
 const afterRestore = (await restoreRequest('GET', 'export')).json.data
+const historical = afterRestore.tables.study_day_progress.find(r => r.task_id === legacyProgress.task_id && r.day === legacyProgress.day)
+assert(historical.answered === legacyProgress.answered && historical.answered_new === legacyProgress.answered_new &&
+  historical.tracked_attempts === 0 && historical.hinted === 0 &&
+  afterRestore.tables.mistakes.some(r => r.id === legacyMistake.id && r.hint_level == null),
+  'a pre-grading backup keeps old progress and mistakes without inferring hint usage')
 assert(Object.entries(backup.tables).every(([name, rows]) => afterRestore.tables[name].length === rows.length) &&
   Object.entries(backup.assets).every(([name, bytes]) => afterRestore.assets[name] === bytes),
   'all backup table groups, linked external workspace records and background bytes make the round trip')

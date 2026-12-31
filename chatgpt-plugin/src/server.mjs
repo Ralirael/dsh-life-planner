@@ -19,10 +19,12 @@ const readOnly = { readOnlyHint: true, openWorldHint: false }
 const PLANNING_READ = new Set(['planner_overview', 'planner_calendar', 'planner_get_plan'])
 const STUDY_TOOLS = {
   study_overview: true, study_task_list: true, study_progress: true, study_plan_today: true, study_shelf_list: true,
-  study_time_plan: true, study_habits: true, study_profile_read: true, study_template: true, study_read_file: true,
+  study_time_plan: true, study_habits: true, study_profile_read: true, study_template: true, study_agents_md: true, study_read_file: true,
   study_pdf_text: false, study_import_material: false, study_shelf_add: false, study_shelf_delete: false,
   study_add_subject: false, study_update_subject: false, study_add_topic: false, study_set_mastery: false, study_plan_done: false,
   study_register_task: false, study_run_program: false,
+  study_group_candidates: true, study_group_create_course: false, study_group_add_course: false,
+  study_group_remove_course: false, study_group_delete_course: false,
   study_next_questions: false, study_answer: false, study_mistake_add: false, study_finish_today: false,
   study_set_summary: false, study_set_target: false, study_set_day_target: false, study_set_time_plan: false,
   study_record_sources: false, study_link_materials: false, study_attach_shelves: false, study_profile_update: false,
@@ -92,22 +94,16 @@ export function createDesktopServer({ request, html, tools, callTool, conversati
         : name.startsWith('study_profile_') ? 'profile' : 'study'
     const parameters = name === 'study_register_task' ? {
       ...definition.parameters,
-      required: ['title'],
+      required: ['title'], additionalProperties: false,
       properties: { ...definition.parameters.properties,
         workspacePath: { type: 'string', description: 'Optional existing workspace path. Omit to create a local study folder.' } },
     } : definition.parameters
     registerScoped(name, scope, {
       description: 'Use only when the user is working in Life Planner. ' + definition.description,
       inputSchema: z.fromJSONSchema(parameters),
-      annotations: { readOnlyHint, destructiveHint: ['item_delete', 'study_shelf_delete', 'study_run_program'].includes(name),
+      annotations: { readOnlyHint, destructiveHint: ['item_delete', 'study_shelf_delete', 'study_run_program', 'study_group_delete_course'].includes(name),
         openWorldHint: name === 'study_run_program' },
     }, async (args) => {
-      if (name === 'study_register_task' && !args.workspacePath) {
-        const total = Number.isInteger(args.dailyTarget) && args.dailyTarget > 0 ? args.dailyTarget : 15
-        const dailyNew = args.dailyNew ?? Math.floor(total / 3)
-        const dailyReview = args.dailyReview ?? total - Math.floor(total / 3)
-        return requestForModel('studytask.create', { title: args.title, template: args.template, grading: args.grading, dailyNew, dailyReview })
-      }
       return modelText(await callTool(name, args))
     })
   }
@@ -125,11 +121,12 @@ export function createDesktopServer({ request, html, tools, callTool, conversati
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, (args) => requestForModel('study-group.today', args))
   registerScoped('life_planner_course_round', 'study', {
-    description: 'Use for a grouped or shared course. Acquire a holder, continue that round with the same holder, then release. Use item IDs when picking and answer IDs when grading. Only add new knowledge in response to an explicit study request.',
+    description: 'Use for a grouped or shared course. Acquire a holder, continue the round with that holder, then release. For answer, keep roundId and pass a payload array with itemId, answerId and a study_answer action per entry. Use hint before giving help, submit after a response, then grade. Only add knowledge on explicit request.',
     inputSchema: {
       groupId: z.string().optional(), taskId: z.string(),
       operation: z.enum(['status', 'acquire', 'release', 'add', 'next', 'pick', 'answer', 'end-round', 'finish']),
       holder: z.string().optional(), roundId: z.string().optional(), count: z.number().int().min(1).max(20).optional(),
+      newCount: z.number().int().min(0).max(20).optional(), reviewCount: z.number().int().min(0).max(20).optional(),
       payload: z.array(z.unknown()).max(100).optional(),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },

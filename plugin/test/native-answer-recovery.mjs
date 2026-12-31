@@ -24,7 +24,7 @@ process.env.DSH_HOME = profile
 process.env.LIFE_PLANNER_DEV = '1'
 globalThis.fetch = () => { throw new Error('Network disabled in recovery test') }
 const RealDate = Date
-const clock = new RealDate(2027, 0, 5, phase === 'planner-failure' ? 3 : 4, phase === 'planner-failure' ? 59 : 1).getTime()
+let clock = new RealDate(2027, 0, 5, phase === 'planner-failure' ? 3 : 4, phase === 'planner-failure' ? 59 : 1).getTime()
 globalThis.Date = class extends RealDate {
   constructor(...args) { super(...(args.length ? args : [clock])) }
   static now() { return clock }
@@ -123,6 +123,31 @@ if (phase === 'planner-failure') {
     assert.equal(score(second.itemId), 5)
     assert.deepEqual(results(second.taskId).map(({ day, answered }) => [day, answered]), [['2027-01-04', 1], ['2027-01-05', 1]])
     console.log('Restart discards the uncommitted intent and retry with the same identifier succeeds once')
+    clock = new RealDate(2027, 0, 6, 3, 59).getTime()
+    const taskId = second.taskId
+    await call('study_set_day_target', { taskId, newTarget: 1, reviewTarget: 2 })
+    const [q] = (await call('study_next_questions', { taskId, itemIds: [second.itemId] })).questions
+    const third = { taskId, itemId: q.itemId, answerId: q.answerId }
+    await call('study_answer', { ...third, action: 'submit', response: 'fixture' })
+    clock += 120000
+    data.prepare("UPDATE study_tasks SET grading='strict' WHERE id=?").run(taskId)
+    const resumed = await call('study_answer', { ...third, action: 'resumeSubmission' })
+    assert.equal(resumed.submittedDay, '2027-01-05')
+    assert.equal(resumed.grading, 'neutral')
+    await assert.rejects(call('study_answer', { ...third, action: 'confirm', temporaryGrading: 'lenient' }), /fixed/)
+    const grade = await call('study_answer', { ...third, action: 'grade', verdict: 'partial' })
+    assert.equal(grade.answeredDay, '2027-01-05')
+    assert.equal(grade.targetReview, 2)
+    assert.equal(grade.correct, null)
+    assert.equal(grade.finishedToday, false)
+    assert.equal(grade.credited, false)
+    assert.deepEqual(results(taskId).map(({ day, answered }) => [day, answered]), [['2027-01-04', 1], ['2027-01-05', 2]])
+    const mistake = { ...third, question: 'Second term' }
+    const original = await call('study_mistake_add', mistake)
+    assert.equal((await call('study_mistake_add', mistake)).id, original.id)
+    await assert.rejects(call('study_mistake_add', { ...mistake, itemId: 'different' }), /belong/)
+    await assert.rejects(call('study_mistake_add', { ...mistake, answerId: 'missing' }), /graded/)
+    console.log('A submission at 03:59 keeps its day, grading and goals when marked at 04:01')
   }
 }
 data.close()

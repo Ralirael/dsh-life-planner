@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { lookupAttempt, settle, submissionTime } from './study-attempts.mjs'
 import { scoreKnowledgeAnswer } from './study-knowledge.mjs'
 
 const JOURNAL = 'lp_native_answer_events'
@@ -19,7 +19,7 @@ function knowledgeTransaction(conn, operation) {
 // The workspace commits a score and its event together. An intent recorded in
 // the planner beforehand tells a restarted host exactly which file to recover.
 // Applying the event and completing its receipt is one planner transaction.
-export function createNativeStudyAnswers(db, { write, findTask, withKnowledge, applyScore }) {
+export function createNativeStudyAnswers(db, { write, findTask, withKnowledge, applyScore, targetForDay }) {
   db.exec(`CREATE TABLE IF NOT EXISTS native_study_answer_receipts (
     task_id TEXT NOT NULL REFERENCES study_tasks(id) ON DELETE CASCADE,
     answer_id TEXT NOT NULL,
@@ -110,6 +110,9 @@ export function createNativeStudyAnswers(db, { write, findTask, withKnowledge, a
   }
 
   return {
+    transact(task, operation) {
+      return withKnowledge(task, (conn) => knowledgeTransaction(conn, () => operation(conn)))
+    },
     recover(now) {
       for (const { task_id } of allPending.all()) {
         const task = findTask(task_id)
@@ -125,10 +128,10 @@ export function createNativeStudyAnswers(db, { write, findTask, withKnowledge, a
       }
     },
     recoverTask,
-    record(task, itemId, verdict, token, now, day, target, allowNew) {
+    record(task, itemId, verdict, token, now, day, target, allowNew, input = {}) {
       if (!['correct', 'incorrect', 'partial'].includes(verdict)) throw new Error('invalid answer verdict')
       if (token !== undefined && (typeof token !== 'string' || !TOKEN.test(token))) throw new Error('invalid answerId')
-      const answerId = token ?? randomUUID()
+      const answerId = token ?? this.transact(task, conn => lookupAttempt(conn, itemId, null, day).id)
       const id = String(itemId)
       const getReceipt = () => {
         const row = read.get(task.id, answerId)
@@ -143,6 +146,17 @@ export function createNativeStudyAnswers(db, { write, findTask, withKnowledge, a
       const recovered = getReceipt()
       if (recovered?.result != null) return JSON.parse(recovered.result)
       if (!allowNew) throw new Error('学习任务还在未来安排，不能记录新答案')
+      const replay = this.transact(task, conn => {
+        const row = lookupAttempt(conn, id, answerId, day)
+        if (!row.result) return null
+        // A detached external round was already imported during handoff.
+        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(JOURNAL) ||
+            !conn.prepare(`SELECT 1 FROM ${JOURNAL} WHERE task_id=? AND answer_id=?`).get(task.id, answerId)) {
+          return JSON.parse(row.result)
+        }
+        return null
+      })
+      if (replay) return replay
       const remember = () => insert.run(task.id, answerId, task.workspace_path, id, verdict, now.toISOString(), day, target.newTarget, target.reviewTarget)
       remember()
       const event = withKnowledge(task, (conn) => knowledgeTransaction(conn, () => {
@@ -156,10 +170,15 @@ export function createNativeStudyAnswers(db, { write, findTask, withKnowledge, a
         // event and its date if that backup does not contain this receipt.
         const prior = workspaceEvent(conn, receipt)
         if (prior) return prior
+        const attempt = lookupAttempt(conn, id, answerId, receipt.study_day)
+        if (attempt.result) throw new Error('Attempt was already settled by another workspace')
+        const submitted = submissionTime(attempt, receipt.study_day, receipt.answered_at)
+        const goal = submitted.day === receipt.study_day ? null : targetForDay(task, submitted.day)
         const result = {
-          score: scoreKnowledgeAnswer(conn, id, verdict, task.grading, new Date(receipt.answered_at)),
-          answeredAt: receipt.answered_at, studyDay: receipt.study_day,
-          targetNew: receipt.target_new, targetReview: receipt.target_review,
+          score: settle(conn, attempt, submitted.day, input, task.grading,
+            (policy, level) => scoreKnowledgeAnswer(conn, id, verdict, policy, new Date(submitted.at), level)),
+          answeredAt: submitted.at, studyDay: submitted.day,
+          targetNew: goal?.newTarget ?? receipt.target_new, targetReview: goal?.reviewTarget ?? receipt.target_review,
         }
         conn.prepare(`INSERT INTO ${JOURNAL} VALUES (?,?,?,?,?)`).run(task.id, answerId, id, verdict, JSON.stringify(result))
         return result

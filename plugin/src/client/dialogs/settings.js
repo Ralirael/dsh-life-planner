@@ -261,6 +261,7 @@ function SettingsModal(props) {
       adviceRegion: (form.adviceRegion || '').trim(),
       calendarAutoRefresh: form.calendarAutoRefresh !== false,
       adviceRegionLocked: form.adviceRegionLocked === true,
+      gradingDefault: form.gradingDefault || 'neutral', gradingPrompt: form.gradingPrompt || 'first',
       dailyAdvice: form.dailyAdvice !== false,
     };
     for (const key of Object.keys(patch)) {
@@ -714,6 +715,13 @@ function SettingsModal(props) {
     h(
       'div',
       { className: 'lp-settings-sections' },
+      group('gradeSection',
+        h('div', { className: 'lp-dialog-grid' },
+          gradingFields(t, form.gradingDefault || 'neutral', value => set('gradingDefault', value), false),
+          dialogSelect(t('gradePrompt'), { value: form.gradingPrompt || 'first',
+            onChange: value => set('gradingPrompt', value),
+            options: ['first','always','never'].map(value => ({ value, label: t('gradeAsk_' + value) })) })),
+        gradingRules(t, form.gradingDefault || 'neutral', value => set('gradingDefault', value))),
       group('settingsLocation',
         h('div', { className: 'lp-setting-grid' },
           h('label', { className: 'lp-field' }, h('span', null, t('tipRegion')),
