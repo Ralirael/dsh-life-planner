@@ -4,17 +4,54 @@ on:
     types: [published]
   workflow_dispatch:
 
+# The tag run waits for its main run. They must never hold the same lock.
 concurrency:
-  group: dsh-plugin-market
+  group: dsh-plugin-market-${{ github.ref == 'refs/heads/main' && 'publish' || 'request' }}
   cancel-in-progress: false
 
 permissions: {}
 jobs:
+  request:
+    # Checking out main does not change the ref checked by github-pages.
+    # A manual run from a maintenance branch exercises this same handoff.
+    if: >-
+      github.repository == 'Ralirael/dsh-life-planner' &&
+      github.ref != 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'release' && !github.event.release.prerelease))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the market workflow on main and wait for publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/dsh-market.yml/dispatches" \
+            -f ref=main --jq '.workflow_run_id')
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          echo "[Market publication on main]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id)" >> "$GITHUB_STEP_SUMMARY"
+          while true; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.conclusion // "pending"')
+            case "$result" in
+              pending) sleep 10 ;;
+              success) exit 0 ;;
+              *) echo "::error::Market run $run_id ended with $result"; exit 1 ;;
+            esac
+          done
+
   index:
-    if: github.repository == 'Ralirael/dsh-life-planner' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    if: >-
+      github.repository == 'Ralirael/dsh-life-planner' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,6 +61,7 @@ jobs:
         with:
           node-version: 24
       - name: Build the latest stable DSH bundle and validate the index
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -42,6 +80,8 @@ jobs:
           node plugin/test/tools/privacy-scan.mjs "$out/site"
           node --check "$out/bundle/index.js"
           node --check "$out/bundle/client.js"
+          jq -e --arg version "${tag#v}" '.plugins[0].versions[0].version == $version' "$out/site/index.json"
+          echo "digest=$(sha256sum "$out/site/index.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           next=$(cat "$out/head")
           if [[ "$previous" != "$next" ]]; then
             git push origin "$next:refs/heads/dsh-market"
@@ -61,3 +101,20 @@ jobs:
     steps:
       - id: publish
         uses: actions/deploy-pages@v4
+      - name: Verify the public DSH index
+        env:
+          EXPECTED: ${{ needs.index.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          page=https://ralirael.github.io/dsh-life-planner/index.json
+          for attempt in {1..12}; do
+            if curl -fsS --max-time 15 "$page?run=$GITHUB_RUN_ID-$attempt" -o "$RUNNER_TEMP/index.json" &&
+               echo "$EXPECTED  $RUNNER_TEMP/index.json" | sha256sum --check --status; then
+              jq -r '.plugins[0].versions[0] | "Published DSH \(.version) at \(.source.commit)"' "$RUNNER_TEMP/index.json" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The public DSH index does not match the published artifact"
+          exit 1
